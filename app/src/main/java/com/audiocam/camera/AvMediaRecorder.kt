@@ -35,6 +35,7 @@ class AvMediaRecorder(private val context: Context) {
         private const val AUDIO_SAMPLE_RATE = DualAudioCaptureEngine.SAMPLE_RATE
         private const val AUDIO_CHANNELS = 2
         private const val AUDIO_BITRATE = 256_000
+        private const val MAX_DRAIN_IDLE_TICKS = 60
     }
 
     private data class AudioChunk(val data: ByteArray, val size: Int, val ptsUs: Long)
@@ -59,6 +60,8 @@ class AvMediaRecorder(private val context: Context) {
 
     private val baseTimeNs = AtomicLong(-1L)
     private val firstVideoPtsUs = AtomicLong(-1L)
+    private var lastVideoPtsUs = -1L
+    private var lastAudioPtsUs = -1L
     private val audioQueue = ArrayBlockingQueue<AudioChunk>(64)
 
     private var videoDrainThread: Thread? = null
@@ -141,6 +144,8 @@ class AvMediaRecorder(private val context: Context) {
     fun start() {
         baseTimeNs.set(SystemClock.elapsedRealtimeNanos())
         firstVideoPtsUs.set(-1L)
+        lastVideoPtsUs = -1L
+        lastAudioPtsUs = -1L
         videoTrackIndex = -1
         audioTrackIndex = -1
         muxerStarted = false
@@ -169,18 +174,19 @@ class AvMediaRecorder(private val context: Context) {
     }
 
     fun stopAndRelease(): String? {
-        if (!running.getAndSet(false)) return outputFileName
-
-        try {
-            videoEncoder?.signalEndOfInputStream()
-        } catch (_: Throwable) {
-        }
-        muxerStartedLatch.countDown()
-
-        listOfNotNull(audioFeedThread, videoDrainThread, audioDrainThread).forEach { t ->
+        val wasRunning = running.getAndSet(false)
+        if (wasRunning) {
             try {
-                t.join(1500)
-            } catch (_: InterruptedException) {
+                videoEncoder?.signalEndOfInputStream()
+            } catch (_: Throwable) {
+            }
+            muxerStartedLatch.countDown()
+
+            listOfNotNull(audioFeedThread, videoDrainThread, audioDrainThread).forEach { t ->
+                try {
+                    t.join(1500)
+                } catch (_: InterruptedException) {
+                }
             }
         }
         audioFeedThread = null
@@ -192,7 +198,9 @@ class AvMediaRecorder(private val context: Context) {
         videoEncoder = null
         audioEncoder = null
 
+        var didStartMuxer = false
         synchronized(muxerLock) {
+            didStartMuxer = muxerStarted
             try {
                 if (muxerStarted) {
                     muxer?.stop()
@@ -221,11 +229,17 @@ class AvMediaRecorder(private val context: Context) {
         outputPfd = null
 
         outputUri?.let { uri ->
-            val doneValues = ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
+            if (didStartMuxer) {
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                context.contentResolver.update(uri, doneValues, null, null)
+            } else {
+                context.contentResolver.delete(uri, null, null)
+                outputFileName = null
             }
-            context.contentResolver.update(uri, doneValues, null, null)
         }
+        outputUri = null
 
         return outputFileName
     }
@@ -246,11 +260,12 @@ class AvMediaRecorder(private val context: Context) {
         }
         val inputIndex = encoder.dequeueInputBuffer(50_000)
         if (inputIndex >= 0) {
+            val eosPts = ((SystemClock.elapsedRealtimeNanos() - baseTimeNs.get()) / 1000L).coerceAtLeast(0L)
             encoder.queueInputBuffer(
                 inputIndex,
                 0,
                 0,
-                ((SystemClock.elapsedRealtimeNanos() - baseTimeNs.get()) / 1000L).coerceAtLeast(0L),
+                eosPts,
                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
             )
         }
@@ -258,13 +273,19 @@ class AvMediaRecorder(private val context: Context) {
 
     private fun drainEncoder(encoder: MediaCodec, isVideo: Boolean) {
         val info = MediaCodec.BufferInfo()
+        var idleTicksAfterStop = 0
         while (true) {
             val outIndex = encoder.dequeueOutputBuffer(info, 15_000)
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!running.get() && !isVideo && audioQueue.isEmpty()) break
+                    if (!running.get()) {
+                        idleTicksAfterStop++
+                        if (idleTicksAfterStop >= MAX_DRAIN_IDLE_TICKS) break
+                        if (!isVideo && audioQueue.isEmpty() && idleTicksAfterStop >= 5) break
+                    }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    idleTicksAfterStop = 0
                     synchronized(muxerLock) {
                         val m = muxer ?: return
                         if (isVideo) {
@@ -280,12 +301,18 @@ class AvMediaRecorder(private val context: Context) {
                     }
                 }
                 outIndex >= 0 -> {
+                    idleTicksAfterStop = 0
                     val encodedData = encoder.getOutputBuffer(outIndex)
                     if (encodedData != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                         if (isVideo) {
-                            val firstPts = firstVideoPtsUs.compareAndSet(-1L, info.presentationTimeUs)
-                                .let { if (it) info.presentationTimeUs else firstVideoPtsUs.get() }
-                            info.presentationTimeUs = (info.presentationTimeUs - firstPts).coerceAtLeast(0L)
+                            firstVideoPtsUs.compareAndSet(-1L, info.presentationTimeUs)
+                            val normalized = (info.presentationTimeUs - firstVideoPtsUs.get()).coerceAtLeast(0L)
+                            info.presentationTimeUs = if (normalized <= lastVideoPtsUs) lastVideoPtsUs + 1L else normalized
+                            lastVideoPtsUs = info.presentationTimeUs
+                        } else {
+                            val normalized = info.presentationTimeUs.coerceAtLeast(0L)
+                            info.presentationTimeUs = if (normalized <= lastAudioPtsUs) lastAudioPtsUs + 1L else normalized
+                            lastAudioPtsUs = info.presentationTimeUs
                         }
                         if (!muxerStarted) {
                             muxerStartedLatch.await(2, TimeUnit.SECONDS)

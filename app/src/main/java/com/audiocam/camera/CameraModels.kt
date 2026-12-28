@@ -1,5 +1,6 @@
 package com.audiocam.camera
 
+import android.util.Range
 import android.util.Size
 
 enum class VideoResolution(val label: String, val width: Int, val height: Int) {
@@ -60,11 +61,13 @@ data class CameraCapabilitiesInfo(
     val supportsManualColorCorrection: Boolean = false,
     val minZoom: Float = 1.0f,
     val maxZoom: Float = 1.0f,
-    val supportedSizes: List<Size> = emptyList()
+    val supportedSizes: List<Size> = emptyList(),
+    val supportedFpsRanges: List<Range<Int>> = emptyList()
 )
 
 data class RecordingState(
     val isRecording: Boolean = false,
+    val isFinalizing: Boolean = false,
     val durationMs: Long = 0L,
     val lastSavedFileName: String? = null,
     val errorMessage: String? = null

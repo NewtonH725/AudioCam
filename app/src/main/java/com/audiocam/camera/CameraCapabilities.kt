@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.MediaRecorder
+import android.util.Range
 import android.util.Size
 
 /**
@@ -67,7 +68,8 @@ object CameraCapabilities {
             supportsManualColorCorrection = supportsManualColor,
             minZoom = minZoom,
             maxZoom = maxZoom,
-            supportedSizes = sizes
+            supportedSizes = sizes,
+            supportedFpsRanges = fpsRanges.toList()
         )
     }
 
@@ -80,5 +82,24 @@ object CameraCapabilities {
             .filter { it.width <= desired.width && it.height <= desired.height }
             .maxByOrNull { it.width * it.height }
             ?: desired.toSize()
+    }
+
+    fun pickBestFpsRange(supportedRanges: List<Range<Int>>, targetFps: Int): Range<Int> {
+        val pairs = supportedRanges.map { it.lower to it.upper }
+        val best = pickBestFpsPair(pairs, targetFps)
+        return Range(best.first, best.second)
+    }
+
+    fun pickBestFpsPair(supportedRanges: List<Pair<Int, Int>>, targetFps: Int): Pair<Int, Int> {
+        if (supportedRanges.isEmpty()) return targetFps to targetFps
+        return supportedRanges.firstOrNull { it.first == targetFps && it.second == targetFps }
+            ?: supportedRanges
+                .filter { it.second == targetFps }
+                .maxByOrNull { it.first }
+            ?: supportedRanges
+                .filter { it.second >= targetFps }
+                .minByOrNull { it.second }
+            ?: supportedRanges.maxByOrNull { it.second }
+            ?: (targetFps to targetFps)
     }
 }

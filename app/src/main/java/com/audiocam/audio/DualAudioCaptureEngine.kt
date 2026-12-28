@@ -115,9 +115,13 @@ class DualAudioCaptureEngine(
     fun stop() {
         if (!running.getAndSet(false)) return
 
+        // Ferma prima gli AudioRecord per sbloccare eventuali READ_BLOCKING in corso
+        stopRecordOnly(djiRecord)
+        stopRecordOnly(ambientRecord)
+
         listOfNotNull(djiThread, ambientThread, mixerThread).forEach { t ->
             try {
-                t.join(400)
+                t.join(500)
             } catch (_: InterruptedException) {
             }
         }
@@ -125,8 +129,8 @@ class DualAudioCaptureEngine(
         ambientThread = null
         mixerThread = null
 
-        releaseRecord(djiRecord)
-        releaseRecord(ambientRecord)
+        releaseRecordOnly(djiRecord)
+        releaseRecordOnly(ambientRecord)
         djiRecord = null
         ambientRecord = null
         _levels.value = AudioLevels()
@@ -184,8 +188,13 @@ class DualAudioCaptureEngine(
             if (read > 0) {
                 ring.write(readBuf, 0, read)
             } else if (read < 0) {
+                if (!running.get()) break
                 Log.w(TAG, "AudioRecord read error=$read")
-                Thread.sleep(10)
+                try {
+                    Thread.sleep(10)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
         }
     }
@@ -235,7 +244,11 @@ class DualAudioCaptureEngine(
             val nowNs = SystemClock.elapsedRealtimeNanos()
             val sleepNs = nextDeadlineNs - nowNs
             if (sleepNs > 1_000_000L) {
-                Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
+                try {
+                    Thread.sleep(sleepNs / 1_000_000L, (sleepNs % 1_000_000L).toInt())
+                } catch (_: InterruptedException) {
+                    break
+                }
             } else if (sleepNs < -40_000_000L) {
                 nextDeadlineNs = nowNs
             }
@@ -273,7 +286,7 @@ class DualAudioCaptureEngine(
         )
     }
 
-    private fun releaseRecord(record: AudioRecord?) {
+    private fun stopRecordOnly(record: AudioRecord?) {
         if (record == null) return
         try {
             if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -281,6 +294,10 @@ class DualAudioCaptureEngine(
             }
         } catch (_: IllegalStateException) {
         }
+    }
+
+    private fun releaseRecordOnly(record: AudioRecord?) {
+        if (record == null) return
         try {
             record.release()
         } catch (_: Throwable) {

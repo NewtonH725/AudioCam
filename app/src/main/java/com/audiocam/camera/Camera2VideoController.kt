@@ -12,7 +12,6 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
-import android.util.Range
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +20,7 @@ import java.util.concurrent.Executor
 
 /**
  * Controller Camera2 per Pixel 9 Pro XL:
+ * - Tutte le operazioni CameraDevice/Session sono serializzate sul thread dedicato AudioCam-Camera2.
  * - Preview + Recording in 4K/1080p @ 30/60fps
  * - Profilo HDR 10-bit HLG (DynamicRangeProfiles.HLG10) con fallback SDR 8-bit
  * - Preview Stabilization (EIS + OIS)
@@ -41,11 +41,11 @@ class Camera2VideoController(context: Context) {
     private val _capabilities = MutableStateFlow(CameraCapabilitiesInfo())
     val capabilities: StateFlow<CameraCapabilitiesInfo> = _capabilities.asStateFlow()
 
+    // Stato confinato al thread AudioCam-Camera2
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
     private var recordSurface: Surface? = null
-    private var currentConfig: CameraConfig = CameraConfig()
 
     @SuppressLint("MissingPermission")
     fun openCamera(
@@ -55,73 +55,84 @@ class Camera2VideoController(context: Context) {
         onReady: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
-        this.previewSurface = previewSurface
-        this.recordSurface = recordSurface
-        this.currentConfig = config
+        cameraHandler.post {
+            this.previewSurface = previewSurface
+            this.recordSurface = recordSurface
 
-        val cameraId = CameraCapabilities.findCameraId(cameraManager, config.useFrontCamera)
-            ?: run {
-                onError?.invoke("Nessuna fotocamera trovata")
-                return
+            val cameraId = CameraCapabilities.findCameraId(cameraManager, config.useFrontCamera)
+                ?: run {
+                    onError?.invoke("Nessuna fotocamera trovata")
+                    return@post
+                }
+
+            val caps = CameraCapabilities.query(cameraManager, cameraId)
+            _capabilities.value = caps
+
+            closeSessionOnly()
+            if (cameraDevice?.id == cameraId) {
+                createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+                return@post
             }
 
-        val caps = CameraCapabilities.query(cameraManager, cameraId)
-        _capabilities.value = caps
+            closeCameraOnly()
+            try {
+                cameraManager.openCamera(
+                    cameraId,
+                    cameraExecutor,
+                    object : CameraDevice.StateCallback() {
+                        override fun onOpened(camera: CameraDevice) {
+                            cameraDevice = camera
+                            createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+                        }
 
-        closeSessionOnly()
-        if (cameraDevice?.id == cameraId) {
-            createSession(previewSurface, recordSurface, config, caps, onReady, onError)
-            return
-        }
+                        override fun onDisconnected(camera: CameraDevice) {
+                            camera.close()
+                            if (cameraDevice == camera) cameraDevice = null
+                        }
 
-        closeCameraOnly()
-        try {
-            cameraManager.openCamera(
-                cameraId,
-                cameraExecutor,
-                object : CameraDevice.StateCallback() {
-                    override fun onOpened(camera: CameraDevice) {
-                        cameraDevice = camera
-                        createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+                        override fun onError(camera: CameraDevice, error: Int) {
+                            camera.close()
+                            if (cameraDevice == camera) cameraDevice = null
+                            onError?.invoke("Errore CameraDevice code=$error")
+                        }
                     }
-
-                    override fun onDisconnected(camera: CameraDevice) {
-                        camera.close()
-                        if (cameraDevice == camera) cameraDevice = null
-                    }
-
-                    override fun onError(camera: CameraDevice, error: Int) {
-                        camera.close()
-                        if (cameraDevice == camera) cameraDevice = null
-                        onError?.invoke("Errore CameraDevice code=$error")
-                    }
-                }
-            )
-        } catch (t: Throwable) {
-            onError?.invoke("Impossibile aprire Camera2: ${t.message}")
+                )
+            } catch (t: Throwable) {
+                onError?.invoke("Impossibile aprire Camera2: ${t.message}")
+            }
         }
     }
 
     fun updateLiveControls(config: CameraConfig) {
-        currentConfig = config
-        val session = captureSession ?: return
-        val device = cameraDevice ?: return
-        try {
-            val builder = buildRepeatingRequest(device, config, _capabilities.value)
-            session.setRepeatingRequest(builder.build(), null, cameraHandler)
-        } catch (t: Throwable) {
-            Log.w(TAG, "updateLiveControls warning: ${t.message}")
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val device = cameraDevice ?: return@post
+            try {
+                val builder = buildRepeatingRequest(device, config, _capabilities.value)
+                session.setRepeatingRequest(builder.build(), null, cameraHandler)
+            } catch (t: Throwable) {
+                Log.w(TAG, "updateLiveControls warning: ${t.message}")
+            }
         }
     }
 
     fun close() {
-        closeSessionOnly()
-        closeCameraOnly()
+        cameraHandler.post {
+            closeSessionOnly()
+            closeCameraOnly()
+            previewSurface = null
+            recordSurface = null
+        }
     }
 
     fun release() {
-        close()
-        cameraThread.quitSafely()
+        cameraHandler.post {
+            closeSessionOnly()
+            closeCameraOnly()
+            previewSurface = null
+            recordSurface = null
+            cameraThread.quitSafely()
+        }
     }
 
     private fun createSession(
@@ -184,11 +195,10 @@ class Camera2VideoController(context: Context) {
             previewSurface?.let { addTarget(it) }
             recordSurface?.let { addTarget(it) }
 
-            // Frame rate target
             val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
-            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps, targetFps))
+            val fpsRange = CameraCapabilities.pickBestFpsRange(caps.supportedFpsRanges, targetFps)
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
 
-            // Stabilizzazione Preview EIS + OIS
             when (config.stabilization) {
                 StabilizationMode.PREVIEW_EIS_OIS -> {
                     val mode = if (caps.supportsPreviewStabilization) {
@@ -212,11 +222,9 @@ class Camera2VideoController(context: Context) {
                 }
             }
 
-            // Zoom ratio
             val clampedZoom = config.zoomRatio.coerceIn(caps.minZoom, caps.maxZoom)
             set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
 
-            // Bilanciamento del Bianco (Auto / Preset / Custom Kelvin)
             applyWhiteBalance(this, config.whiteBalance)
         }
     }

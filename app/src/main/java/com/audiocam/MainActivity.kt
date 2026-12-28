@@ -79,6 +79,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (checkRequiredPermissions()) {
+            hasPermissions = true
+            viewModel.onAppForeground()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackground()
+    }
+
     private fun checkRequiredPermissions(): Boolean {
         val cam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED

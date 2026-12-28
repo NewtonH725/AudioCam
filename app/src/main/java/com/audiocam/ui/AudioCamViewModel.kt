@@ -21,7 +21,6 @@ import com.audiocam.camera.FrameRate
 import com.audiocam.camera.RecordingState
 import com.audiocam.camera.StabilizationMode
 import com.audiocam.camera.VideoResolution
-import com.audiocam.camera.WhiteBalanceConfig
 import com.audiocam.camera.WhiteBalanceMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,7 +63,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 val currentUsbId = state.usbMic?.id
                 if (currentUsbId != lastUsbId) {
                     lastUsbId = currentUsbId
-                    if (!_recordingState.value.isRecording && previewSurface != null) {
+                    if (!_recordingState.value.isRecording && !_recordingState.value.isFinalizing && previewSurface != null) {
                         audioEngine.restart()
                     }
                 }
@@ -73,8 +72,20 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onPermissionsGranted() {
+        onAppForeground()
+    }
+
+    fun onAppForeground() {
         deviceMonitor.start()
         audioEngine.start()
+    }
+
+    fun onAppBackground() {
+        if (_recordingState.value.isRecording) {
+            stopRecording()
+        }
+        audioEngine.stop()
+        deviceMonitor.stop()
     }
 
     fun onPreviewSurfaceAvailable(surface: Surface) {
@@ -95,7 +106,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleRecording() {
-        if (_recordingState.value.isRecording) {
+        val state = _recordingState.value
+        if (state.isFinalizing) return
+        if (state.isRecording) {
             stopRecording()
         } else {
             startRecording()
@@ -118,18 +131,32 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 orientationHintDegrees = if (config.useFrontCamera) 270 else 90
             )
             mediaRecorder = recorder
-            recorder.start()
-            audioEngine.setPcmSink { pcm, count, tsNs ->
-                recorder.submitAudioPcm(pcm, count, tsNs)
-            }
+            _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)
+
             cameraController.openCamera(
                 previewSurface = preview,
                 config = config,
                 recordSurface = encoderSurface,
-                onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+                onReady = {
+                    if (mediaRecorder === recorder) {
+                        recorder.start()
+                        audioEngine.setPcmSink { pcm, count, tsNs ->
+                            recorder.submitAudioPcm(pcm, count, tsNs)
+                        }
+                        startDurationTimer()
+                    }
+                },
+                onError = { msg ->
+                    audioEngine.setPcmSink(null)
+                    if (mediaRecorder === recorder) {
+                        mediaRecorder = null
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        recorder.stopAndRelease()
+                    }
+                    _recordingState.update { it.copy(isRecording = false, errorMessage = msg) }
+                }
             )
-            _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)
-            startDurationTimer()
         } catch (t: Throwable) {
             recorder.stopAndRelease()
             mediaRecorder = null
@@ -145,11 +172,12 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
         val recorder = mediaRecorder
         mediaRecorder = null
+        _recordingState.update { it.copy(isRecording = false, isFinalizing = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
             val savedName = recorder?.stopAndRelease()
             _recordingState.update {
-                it.copy(isRecording = false, lastSavedFileName = savedName)
+                it.copy(isRecording = false, isFinalizing = false, lastSavedFileName = savedName)
             }
         }
 
@@ -242,7 +270,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun reopenSessionWithConfig(transform: (CameraConfig) -> CameraConfig) {
-        if (_recordingState.value.isRecording) return
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) return
         val next = transform(_cameraConfig.value)
         _cameraConfig.value = next
         previewSurface?.let { preview ->
