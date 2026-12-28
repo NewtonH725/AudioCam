@@ -17,8 +17,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -458,7 +461,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 )
             }
 
-            // Selettore Zoom compatto (usa il minZoom reale del sensore per l'ultrawide, es. 0.5078x su Pixel 9 Pro XL)
+            // Selettore Obiettivi stile Android Camera mode-switcher (tap o swipe orizzontale, niente pillola esterna)
             val zoomStops = buildList {
                 if (caps.minZoom < 0.95f) {
                     add(caps.minZoom)
@@ -468,53 +471,75 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 }
             }
             if (zoomStops.isNotEmpty()) {
+                val baseEqMm = if (cameraConfig.useFrontCamera) 17f else 24f
+                val activeIndex = zoomStops.indices.minByOrNull { idx ->
+                    abs(cameraConfig.zoomRatio - zoomStops[idx])
+                } ?: 0
+                var dragAccum by remember { mutableStateOf(0f) }
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.76f),
-                        shape = RoundedCornerShape(18.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            zoomStops.forEach { stop ->
-                                val selected = abs(cameraConfig.zoomRatio - stop) < 0.15f
-                                val corner by animateDpAsState(
-                                    targetValue = if (selected) 14.dp else 9.dp,
-                                    animationSpec = spatialSpring,
-                                    label = "zoomCorner"
-                                )
-                                val chipBg by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    animationSpec = effectsSpring,
-                                    label = "zoomBg"
-                                )
-                                val label = if (stop < 1f) {
-                                    String.format(java.util.Locale.US, "%.1fx", stop)
-                                } else {
-                                    "${stop.toInt()}x"
-                                }
-                                Surface(
-                                    color = chipBg,
-                                    shape = RoundedCornerShape(corner),
-                                    modifier = Modifier.clickable {
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(zoomStops, activeIndex) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragAccum = 0f },
+                                onDragEnd = { dragAccum = 0f },
+                                onDragCancel = { dragAccum = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    dragAccum += dragAmount
+                                    val thresholdPx = 48f
+                                    if (dragAccum <= -thresholdPx && activeIndex < zoomStops.lastIndex) {
+                                        dragAccum = 0f
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.setZoom(stop)
+                                        viewModel.setZoom(zoomStops[activeIndex + 1])
+                                    } else if (dragAccum >= thresholdPx && activeIndex > 0) {
+                                        dragAccum = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.setZoom(zoomStops[activeIndex - 1])
                                     }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
                                 }
-                            }
+                            )
+                        }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    zoomStops.forEachIndexed { idx, stop ->
+                        val selected = idx == activeIndex && abs(cameraConfig.zoomRatio - stop) < 0.25f
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
+                            animationSpec = effectsSpring,
+                            label = "lensPillBg"
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.62f),
+                            animationSpec = effectsSpring,
+                            label = "lensTextColor"
+                        )
+                        val label = if (cameraConfig.showFocalLengthMm) {
+                            "${kotlin.math.round(baseEqMm * stop).toInt()} mm"
+                        } else if (stop < 1f) {
+                            String.format(java.util.Locale.US, "%.1fx", stop)
+                        } else {
+                            "${stop.toInt()}x"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(pillBg)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setZoom(stop)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = if (selected) 12.sp else 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = textColor
+                            )
                         }
                     }
                 }
@@ -721,6 +746,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 stabilization = cameraConfig.stabilization,
                 orientationLock = cameraConfig.orientationLock,
                 showGrid = cameraConfig.showGrid,
+                showFocalLengthMm = cameraConfig.showFocalLengthMm,
                 horizonLock = cameraConfig.horizonLock,
                 saveGyroGcsv = cameraConfig.saveGyroGcsv,
                 supportsHlg10 = caps.supportsHlg10,
@@ -731,6 +757,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 onStabilization = viewModel::setStabilization,
                 onOrientationLock = viewModel::setOrientationLock,
                 onToggleGrid = viewModel::toggleGrid,
+                onToggleFocalLengthMm = viewModel::toggleFocalLengthMm,
                 onToggleHorizonLock = viewModel::toggleHorizonLock,
                 onToggleSaveGyroGcsv = viewModel::toggleSaveGyroGcsv,
                 onDone = { showSettings = false }
@@ -1019,6 +1046,7 @@ private fun SettingsSheetContent(
     stabilization: StabilizationMode,
     orientationLock: OrientationLock,
     showGrid: Boolean,
+    showFocalLengthMm: Boolean,
     horizonLock: Boolean,
     saveGyroGcsv: Boolean,
     supportsHlg10: Boolean,
@@ -1029,6 +1057,7 @@ private fun SettingsSheetContent(
     onStabilization: (StabilizationMode) -> Unit,
     onOrientationLock: (OrientationLock) -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleFocalLengthMm: () -> Unit,
     onToggleHorizonLock: () -> Unit,
     onToggleSaveGyroGcsv: () -> Unit,
     onDone: () -> Unit
@@ -1036,6 +1065,7 @@ private fun SettingsSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1096,6 +1126,25 @@ private fun SettingsSheetContent(
             Switch(
                 checked = showGrid,
                 onCheckedChange = { onToggleGrid() }
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Focale equivalente (mm)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Mostra obiettivi in mm Full Frame (12 / 24 / 48 / 120 mm)",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = showFocalLengthMm,
+                onCheckedChange = { onToggleFocalLengthMm() }
             )
         }
 

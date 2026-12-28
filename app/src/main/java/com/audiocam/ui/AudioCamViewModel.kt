@@ -58,6 +58,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         private const val KEY_AMB_MUTE = "ambient_muted"
         private const val KEY_ANTI_ECHO = "anti_echo_ducking"
         private const val KEY_DJI_DELAY = "dji_delay_ms"
+        private const val KEY_SHOW_FOCAL_MM = "show_focal_length_mm"
     }
 
     private val mixerPrefs = application.getSharedPreferences(PREFS_MIXER, android.content.Context.MODE_PRIVATE)
@@ -79,7 +80,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     val audioDiagnostics: StateFlow<AudioEngineDiagnostics> = audioEngine.diagnostics
     val cameraCapabilities: StateFlow<CameraCapabilitiesInfo> = cameraController.capabilities
 
-    private val _cameraConfig = MutableStateFlow(CameraConfig())
+    private val _cameraConfig = MutableStateFlow(
+        CameraConfig(showFocalLengthMm = mixerPrefs.getBoolean(KEY_SHOW_FOCAL_MM, false))
+    )
     val cameraConfig: StateFlow<CameraConfig> = _cameraConfig.asStateFlow()
 
     private val _mixerConfig = MutableStateFlow(loadSavedMixerConfig())
@@ -499,6 +502,12 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleGrid() {
         _cameraConfig.update { it.copy(showGrid = !it.showGrid) }
+    }
+
+    fun toggleFocalLengthMm() {
+        val next = !_cameraConfig.value.showFocalLengthMm
+        _cameraConfig.update { it.copy(showFocalLengthMm = next) }
+        mixerPrefs.edit().putBoolean(KEY_SHOW_FOCAL_MM, next).apply()
     }
 
     fun toggleHorizonLock() {
