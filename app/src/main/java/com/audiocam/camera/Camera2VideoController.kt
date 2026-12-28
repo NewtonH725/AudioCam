@@ -201,7 +201,10 @@ class Camera2VideoController(context: Context) {
             return
         }
         val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
-        val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && targetFps <= 30
+        val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 &&
+            caps.supportsHlg10 &&
+            targetFps <= 30 &&
+            config.stabilization != StabilizationMode.ACTION_GYRO_GPU
         val profile = if (useHlg10) DynamicRangeProfiles.HLG10 else DynamicRangeProfiles.STANDARD
 
         try {
@@ -284,6 +287,13 @@ class Camera2VideoController(context: Context) {
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     }
                     set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+                    if (caps.supportsOis) {
+                        set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    }
+                }
+                StabilizationMode.ACTION_GYRO_GPU -> {
+                    // Spegne l'EIS Android per evitare doppio warp, mantiene attivo l'OIS ottico hardware
+                    set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
                     if (caps.supportsOis) {
                         set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
                     }

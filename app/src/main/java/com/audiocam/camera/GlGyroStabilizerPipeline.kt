@@ -1,0 +1,332 @@
+package com.audiocam.camera
+
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+
+/**
+ * Pipeline OpenGL ES per Action (OIS + Gyro GPU) con Horizon Lock:
+ * Camera2 scrive su `cameraInputSurface` (SurfaceTexture OES) ->
+ * Shader GPU applica crop + rotazione roll + compensazione pitch/yaw ->
+ * Disegna in tempo reale su Preview Surface e (opzionalmente) Encoder Surface.
+ */
+class GlGyroStabilizerPipeline(
+    private val stabilizerState: GyroStabilizerState
+) {
+    companion object {
+        private const val TAG = "AudioCamGL"
+        private const val EGL_RECORDABLE_ANDROID = 0x3142
+
+        private const val VERTEX_SHADER = """
+            attribute vec4 aPosition;
+            attribute vec4 aTexCoord;
+            uniform mat4 uTexMatrix;
+            uniform mat4 uStabMatrix;
+            varying vec2 vTexCoord;
+            void main() {
+                gl_Position = aPosition;
+                vec4 st = uStabMatrix * aTexCoord;
+                vTexCoord = (uTexMatrix * vec4(st.xy, 0.0, 1.0)).xy;
+            }
+        """
+
+        private const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vTexCoord;
+            uniform samplerExternalOES sTexture;
+            void main() {
+                gl_FragColor = texture2D(sTexture, vTexCoord);
+            }
+        """
+
+        private val QUAD_COORDS = floatArrayOf(
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f,  1f, 1f, 1f
+        )
+    }
+
+    @Volatile
+    var horizonLock: Boolean = true
+
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+
+    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglConfig: EGLConfig? = null
+    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var pbufferSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    private var oesTexId: Int = 0
+    private var surfaceTexture: SurfaceTexture? = null
+    var cameraInputSurface: Surface? = null
+        private set
+
+    private var programId: Int = 0
+    private var aPositionLoc: Int = 0
+    private var aTexCoordLoc: Int = 0
+    private var uTexMatrixLoc: Int = 0
+    private var uStabMatrixLoc: Int = 0
+
+    private val vertexBuffer: FloatBuffer = ByteBuffer
+        .allocateDirect(QUAD_COORDS.size * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+        .put(QUAD_COORDS)
+        .apply { position(0) }
+
+    private val texMatrix = FloatArray(16)
+    private val stabMatrix = FloatArray(16)
+    private val surfaceSize = IntArray(2)
+
+    @Volatile
+    private var active = false
+
+    fun start(
+        previewSurface: Surface,
+        width: Int,
+        height: Int,
+        onReady: (Surface) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        release()
+        val thread = HandlerThread("AudioCam-GL").apply { start() }
+        val handler = Handler(thread.looper)
+        glThread = thread
+        glHandler = handler
+
+        handler.post {
+            try {
+                initEglAndProgram(previewSurface)
+                val tex = SurfaceTexture(oesTexId).apply {
+                    setDefaultBufferSize(width, height)
+                    setOnFrameAvailableListener({ st -> drawFrame(st) }, handler)
+                }
+                surfaceTexture = tex
+                val camSurface = Surface(tex)
+                cameraInputSurface = camSurface
+                active = true
+                onReady(camSurface)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Errore init GL pipeline: ${t.message}", t)
+                onError("Errore GPU stabilizzazione: ${t.message}")
+            }
+        }
+    }
+
+    fun setEncoderSurface(encoderSurface: Surface?) {
+        val handler = glHandler ?: return
+        handler.post {
+            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
+                encoderEglSurface = EGL14.EGL_NO_SURFACE
+            }
+            if (encoderSurface != null && encoderSurface.isValid && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                val attribs = intArrayOf(EGL14.EGL_NONE)
+                encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, encoderSurface, attribs, 0)
+            }
+        }
+    }
+
+    fun release() {
+        active = false
+        val handler = glHandler
+        val thread = glThread
+        glHandler = null
+        glThread = null
+
+        if (handler != null && thread != null) {
+            handler.post {
+                releaseInternal()
+                thread.quitSafely()
+            }
+            try {
+                thread.join(800)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun initEglAndProgram(previewSurface: Surface) {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "eglInitialize failed" }
+
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        check(EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)) {
+            "eglChooseConfig failed"
+        }
+        eglConfig = configs[0]!!
+
+        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        check(eglContext != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+
+        pbufferSurface = EGL14.eglCreatePbufferSurface(
+            eglDisplay,
+            eglConfig,
+            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE),
+            0
+        )
+        previewEglSurface = EGL14.eglCreateWindowSurface(
+            eglDisplay,
+            eglConfig,
+            previewSurface,
+            intArrayOf(EGL14.EGL_NONE),
+            0
+        )
+        check(EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)) {
+            "eglMakeCurrent failed"
+        }
+
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        oesTexId = texIds[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        programId = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition")
+        aTexCoordLoc = GLES20.glGetAttribLocation(programId, "aTexCoord")
+        uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix")
+        uStabMatrixLoc = GLES20.glGetUniformLocation(programId, "uStabMatrix")
+        Matrix.setIdentityM(stabMatrix, 0)
+    }
+
+    private fun drawFrame(st: SurfaceTexture) {
+        if (!active || eglDisplay == EGL14.EGL_NO_DISPLAY) return
+        try {
+            st.updateTexImage()
+            st.getTransformMatrix(texMatrix)
+        } catch (_: Throwable) {
+            return
+        }
+
+        val cropZoom = if (horizonLock) 1.26f else 1.18f
+        GyroStabilizerState.computeStabilizationMatrix(
+            corrYawRad = stabilizerState.corrYaw,
+            corrPitchRad = stabilizerState.corrPitch,
+            corrRollRad = stabilizerState.corrRoll,
+            cropZoom = cropZoom,
+            outMatrix = stabMatrix
+        )
+
+        if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
+            drawToSurface(previewEglSurface, presentationTimeNs = null)
+        }
+        if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+            drawToSurface(encoderEglSurface, presentationTimeNs = st.timestamp)
+        }
+    }
+
+    private fun drawToSurface(surface: EGLSurface, presentationTimeNs: Long?) {
+        if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
+        EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_WIDTH, surfaceSize, 0)
+        EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_HEIGHT, surfaceSize, 1)
+        GLES20.glViewport(0, 0, surfaceSize[0], surfaceSize[1])
+
+        GLES20.glUseProgram(programId)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+
+        GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
+        GLES20.glUniformMatrix4fv(uStabMatrixLoc, 1, false, stabMatrix, 0)
+
+        vertexBuffer.position(0)
+        GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+        GLES20.glEnableVertexAttribArray(aPositionLoc)
+
+        vertexBuffer.position(2)
+        GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+        GLES20.glEnableVertexAttribArray(aTexCoordLoc)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        if (presentationTimeNs != null) {
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, surface, presentationTimeNs)
+        }
+        EGL14.eglSwapBuffers(eglDisplay, surface)
+    }
+
+    private fun buildProgram(vsSource: String, fsSource: String): Int {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSource)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSource)
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        return prog
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        return shader
+    }
+
+    private fun releaseInternal() {
+        try {
+            cameraInputSurface?.release()
+        } catch (_: Throwable) {
+        }
+        cameraInputSurface = null
+        try {
+            surfaceTexture?.release()
+        } catch (_: Throwable) {
+        }
+        surfaceTexture = null
+
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+            if (programId != 0) GLES20.glDeleteProgram(programId)
+            if (oesTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
+            if (previewEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
+            if (pbufferSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, pbufferSurface)
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+            EGL14.eglTerminate(eglDisplay)
+        }
+        programId = 0
+        oesTexId = 0
+        encoderEglSurface = EGL14.EGL_NO_SURFACE
+        previewEglSurface = EGL14.EGL_NO_SURFACE
+        pbufferSurface = EGL14.EGL_NO_SURFACE
+        eglContext = EGL14.EGL_NO_CONTEXT
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+    }
+}

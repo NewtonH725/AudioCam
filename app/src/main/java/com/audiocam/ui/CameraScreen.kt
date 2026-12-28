@@ -247,10 +247,22 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             fg = if (isHdr) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (cameraConfig.stabilization != StabilizationMode.OFF) {
+                            val stabLabel = when (cameraConfig.stabilization) {
+                                StabilizationMode.ACTION_GYRO_GPU -> if (cameraConfig.horizonLock) "GYRO·HL" else "GYRO"
+                                else -> "EIS"
+                            }
                             CompactBadge(
-                                text = "EIS",
-                                bg = MaterialTheme.colorScheme.surfaceVariant,
-                                fg = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = stabLabel,
+                                bg = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                fg = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         val isLandscapeClip = when (cameraConfig.orientationLock) {
@@ -641,6 +653,8 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 stabilization = cameraConfig.stabilization,
                 orientationLock = cameraConfig.orientationLock,
                 showGrid = cameraConfig.showGrid,
+                horizonLock = cameraConfig.horizonLock,
+                saveGyroGcsv = cameraConfig.saveGyroGcsv,
                 supportsHlg10 = caps.supportsHlg10,
                 supports60Fps = caps.supports60Fps,
                 onResolution = viewModel::setResolution,
@@ -649,6 +663,8 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 onStabilization = viewModel::setStabilization,
                 onOrientationLock = viewModel::setOrientationLock,
                 onToggleGrid = viewModel::toggleGrid,
+                onToggleHorizonLock = viewModel::toggleHorizonLock,
+                onToggleSaveGyroGcsv = viewModel::toggleSaveGyroGcsv,
                 onDone = { showSettings = false }
             )
         }
@@ -935,6 +951,8 @@ private fun SettingsSheetContent(
     stabilization: StabilizationMode,
     orientationLock: OrientationLock,
     showGrid: Boolean,
+    horizonLock: Boolean,
+    saveGyroGcsv: Boolean,
     supportsHlg10: Boolean,
     supports60Fps: Boolean,
     onResolution: (VideoResolution) -> Unit,
@@ -943,6 +961,8 @@ private fun SettingsSheetContent(
     onStabilization: (StabilizationMode) -> Unit,
     onOrientationLock: (OrientationLock) -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleHorizonLock: () -> Unit,
+    onToggleSaveGyroGcsv: () -> Unit,
     onDone: () -> Unit
 ) {
     Column(
@@ -1012,14 +1032,54 @@ private fun SettingsSheetContent(
         }
 
         Text("Stabilizzazione", style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StabilizationMode.entries.forEach { stab ->
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(StabilizationMode.entries) { stab ->
                 FilterChip(
                     selected = stabilization == stab,
                     onClick = { onStabilization(stab) },
                     label = { Text(stab.label, fontSize = 12.sp) }
                 )
             }
+        }
+
+        if (stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Horizon Lock", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Orizzonte bloccato via giroscopio GPU",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = horizonLock,
+                    onCheckedChange = { onToggleHorizonLock() }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Telemetria Gyroflow (.gcsv)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Salva log giroscopio in Downloads/AudioCam",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = saveGyroGcsv,
+                onCheckedChange = { onToggleSaveGyroGcsv() }
+            )
         }
 
         Text("Orientamento Video", style = MaterialTheme.typography.titleMedium)

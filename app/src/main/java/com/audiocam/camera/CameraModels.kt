@@ -22,6 +22,7 @@ enum class DynamicRangeMode(val label: String) {
 
 enum class StabilizationMode(val label: String) {
     PREVIEW_EIS_OIS("EIS + OIS"),
+    ACTION_GYRO_GPU("Action Gyro"),
     STANDARD_EIS("EIS Standard"),
     OFF("Off")
 }
@@ -59,6 +60,8 @@ data class CameraConfig(
     val torchEnabled: Boolean = false,
     val exposureCompensation: Int = 0,
     val showGrid: Boolean = false,
+    val horizonLock: Boolean = true,
+    val saveGyroGcsv: Boolean = true,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()
 )
 

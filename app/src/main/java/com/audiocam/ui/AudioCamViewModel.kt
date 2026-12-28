@@ -24,6 +24,9 @@ import com.audiocam.camera.CameraCapabilitiesInfo
 import com.audiocam.camera.CameraConfig
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
+import com.audiocam.camera.GlGyroStabilizerPipeline
+import com.audiocam.camera.GyroTelemetryTracker
+import com.audiocam.camera.GyroflowGcsvWriter
 import com.audiocam.camera.OrientationLock
 import com.audiocam.camera.RecordingState
 import com.audiocam.camera.StabilizationMode
@@ -50,6 +53,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     private val usbUacSource = UsbUacCaptureSource(application)
     private val audioEngine = DualAudioCaptureEngine(deviceMonitor, usbUacInspector, usbUacSource)
     private val cameraController = Camera2VideoController(application)
+    private val gyroTracker = GyroTelemetryTracker(application)
+    private val glPipeline = GlGyroStabilizerPipeline(gyroTracker.stabilizerState)
+    private var gcsvWriter: GyroflowGcsvWriter? = null
     private var mediaRecorder: AvMediaRecorder? = null
     private var activeAudioFocusRequest: AudioFocusRequest? = null
 
@@ -100,12 +106,14 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     fun onAppForeground() {
         deviceMonitor.start()
         audioEngine.start()
+        syncGyroTrackerState(_cameraConfig.value)
     }
 
     fun onAppBackground() {
         if (_recordingState.value.isRecording) {
             stopRecording()
         }
+        gyroTracker.stop()
         audioEngine.stop()
         deviceMonitor.stop()
     }
@@ -142,11 +150,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     fun onPreviewSurfaceAvailable(surface: Surface) {
         previewSurface = surface
-        cameraController.openCamera(
-            previewSurface = surface,
-            config = _cameraConfig.value,
-            onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
-        )
+        openCameraWithCurrentConfig(surface)
     }
 
     fun onPreviewSurfaceDestroyed() {
@@ -155,6 +159,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
         previewSurface = null
         cameraController.close()
+        glPipeline.release()
     }
 
     fun toggleRecording() {
@@ -164,6 +169,42 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             stopRecording()
         } else {
             startRecording()
+        }
+    }
+
+    private fun openCameraWithCurrentConfig(preview: Surface, config: CameraConfig = _cameraConfig.value) {
+        syncGyroTrackerState(config)
+        if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+            glPipeline.horizonLock = config.horizonLock
+            glPipeline.start(
+                previewSurface = preview,
+                width = 1920,
+                height = 1080,
+                onReady = { glCamSurface ->
+                    cameraController.openCamera(
+                        previewSurface = glCamSurface,
+                        config = config,
+                        onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+                    )
+                },
+                onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+            )
+        } else {
+            glPipeline.release()
+            cameraController.openCamera(
+                previewSurface = preview,
+                config = config,
+                onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+            )
+        }
+    }
+
+    private fun syncGyroTrackerState(config: CameraConfig) {
+        gyroTracker.horizonLock = config.horizonLock
+        if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU || config.saveGyroGcsv) {
+            gyroTracker.start()
+        } else {
+            gyroTracker.stop()
         }
     }
 
@@ -208,7 +249,8 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val config = _cameraConfig.value
         val caps = cameraCapabilities.value
         val size = CameraCapabilities.pickBestSize(caps.supportedSizes, config.resolution)
-        val hdr10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
+        val useActionGl = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
+        val hdr10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && !useActionGl
 
         val effectiveDeviceDegrees = when (config.orientationLock) {
             OrientationLock.AUTO -> _deviceOrientationDegrees.value
@@ -233,36 +275,59 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             requestExclusiveAudioFocus()
             _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)
 
-            cameraController.openCamera(
-                previewSurface = preview,
-                config = config,
-                recordSurface = encoderSurface,
-                onReady = {
-                    if (mediaRecorder === recorder) {
-                        recorder.start()
-                        audioEngine.setPcmSink { pcm, count, tsNs ->
-                            recorder.submitAudioPcm(pcm, count, tsNs)
-                        }
-                        startDurationTimer()
-                    }
-                },
-                onError = { msg ->
-                    audioEngine.setPcmSink(null)
-                    abandonAudioFocus()
-                    if (mediaRecorder === recorder) {
-                        mediaRecorder = null
-                    }
-                    viewModelScope.launch(Dispatchers.IO) {
-                        recorder.stopAndRelease()
-                    }
-                    _recordingState.update { it.copy(isRecording = false, errorMessage = msg) }
+            if (config.saveGyroGcsv && recorder.outputFileName != null) {
+                val gw = GyroflowGcsvWriter(getApplication())
+                gw.open(recorder.outputFileName!!)
+                gcsvWriter = gw
+                gyroTracker.start()
+                gyroTracker.setGcsvWriter(gw)
+            }
+
+            if (useActionGl) {
+                recorder.start()
+                glPipeline.setEncoderSurface(encoderSurface)
+                audioEngine.setPcmSink { pcm, count, tsNs ->
+                    recorder.submitAudioPcm(pcm, count, tsNs)
                 }
-            )
+                startDurationTimer()
+            } else {
+                cameraController.openCamera(
+                    previewSurface = preview,
+                    config = config,
+                    recordSurface = encoderSurface,
+                    onReady = {
+                        if (mediaRecorder === recorder) {
+                            recorder.start()
+                            audioEngine.setPcmSink { pcm, count, tsNs ->
+                                recorder.submitAudioPcm(pcm, count, tsNs)
+                            }
+                            startDurationTimer()
+                        }
+                    },
+                    onError = { msg ->
+                        audioEngine.setPcmSink(null)
+                        abandonAudioFocus()
+                        gcsvWriter?.close()
+                        gcsvWriter = null
+                        gyroTracker.setGcsvWriter(null)
+                        if (mediaRecorder === recorder) {
+                            mediaRecorder = null
+                        }
+                        viewModelScope.launch(Dispatchers.IO) {
+                            recorder.stopAndRelease()
+                        }
+                        _recordingState.update { it.copy(isRecording = false, errorMessage = msg) }
+                    }
+                )
+            }
         } catch (t: Throwable) {
             recorder.stopAndRelease()
             mediaRecorder = null
             audioEngine.setPcmSink(null)
             abandonAudioFocus()
+            gcsvWriter?.close()
+            gcsvWriter = null
+            gyroTracker.setGcsvWriter(null)
             _recordingState.update { it.copy(isRecording = false, errorMessage = "Errore avvio rec: ${t.message}") }
         }
     }
@@ -273,24 +338,33 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         audioEngine.setPcmSink(null)
         abandonAudioFocus()
 
+        gyroTracker.setGcsvWriter(null)
+        val gw = gcsvWriter
+        gcsvWriter = null
+
         val recorder = mediaRecorder
         mediaRecorder = null
         _recordingState.update { it.copy(isRecording = false, isFinalizing = true) }
 
-        // Prima scollega recordSurface dalla sessione Camera2, poi finalizza il muxer
-        previewSurface?.let { preview ->
-            if (preview.isValid) {
-                cameraController.openCamera(
-                    previewSurface = preview,
-                    config = _cameraConfig.value,
-                    recordSurface = null
-                )
+        val config = _cameraConfig.value
+        if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+            glPipeline.setEncoderSurface(null)
+        } else {
+            previewSurface?.let { preview ->
+                if (preview.isValid) {
+                    cameraController.openCamera(
+                        previewSurface = preview,
+                        config = config,
+                        recordSurface = null
+                    )
+                }
             }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
             delay(120)
             val savedName = recorder?.stopAndRelease()
+            gw?.close()
             _recordingState.update {
                 it.copy(isRecording = false, isFinalizing = false, lastSavedFileName = savedName)
             }
@@ -323,6 +397,19 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleGrid() {
         _cameraConfig.update { it.copy(showGrid = !it.showGrid) }
+    }
+
+    fun toggleHorizonLock() {
+        val next = !_cameraConfig.value.horizonLock
+        _cameraConfig.update { it.copy(horizonLock = next) }
+        gyroTracker.horizonLock = next
+        glPipeline.horizonLock = next
+    }
+
+    fun toggleSaveGyroGcsv() {
+        val next = !_cameraConfig.value.saveGyroGcsv
+        _cameraConfig.update { it.copy(saveGyroGcsv = next) }
+        syncGyroTrackerState(_cameraConfig.value)
     }
 
     fun setExposureCompensation(ev: Int) {
@@ -378,7 +465,12 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     fun setDynamicRange(mode: DynamicRangeMode) {
         reopenSessionWithConfig {
             if (mode == DynamicRangeMode.HDR_HLG10) {
-                it.copy(dynamicRange = mode, frameRate = FrameRate.FPS_30)
+                val nextStab = if (it.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+                    StabilizationMode.PREVIEW_EIS_OIS
+                } else {
+                    it.stabilization
+                }
+                it.copy(dynamicRange = mode, frameRate = FrameRate.FPS_30, stabilization = nextStab)
             } else {
                 it.copy(dynamicRange = mode)
             }
@@ -386,7 +478,19 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setStabilization(mode: StabilizationMode) {
-        updateLiveCameraConfig { it.copy(stabilization = mode) }
+        val wasAction = _cameraConfig.value.stabilization == StabilizationMode.ACTION_GYRO_GPU
+        val willBeAction = mode == StabilizationMode.ACTION_GYRO_GPU
+        if (wasAction != willBeAction) {
+            reopenSessionWithConfig {
+                if (willBeAction) {
+                    it.copy(stabilization = mode, dynamicRange = DynamicRangeMode.SDR_8BIT)
+                } else {
+                    it.copy(stabilization = mode)
+                }
+            }
+        } else {
+            updateLiveCameraConfig { it.copy(stabilization = mode) }
+        }
     }
 
     fun toggleCameraFacing() {
@@ -417,7 +521,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         _cameraConfig.value = next
         previewSurface?.let { preview ->
             if (preview.isValid) {
-                cameraController.openCamera(previewSurface = preview, config = next)
+                openCameraWithCurrentConfig(preview, next)
             }
         }
     }
@@ -426,6 +530,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         timerJob?.cancel()
         abandonAudioFocus()
+        gyroTracker.stop()
+        gcsvWriter?.close()
+        glPipeline.release()
         audioEngine.stop()
         deviceMonitor.stop()
         cameraController.release()
