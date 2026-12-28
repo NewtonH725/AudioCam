@@ -58,6 +58,7 @@ data class CameraConfig(
     val zoomRatio: Float = 1.0f,
     val torchEnabled: Boolean = false,
     val exposureCompensation: Int = 0,
+    val showGrid: Boolean = false,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()
 )
 

@@ -321,6 +321,10 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         updateLiveCameraConfig { it.copy(torchEnabled = !it.torchEnabled) }
     }
 
+    fun toggleGrid() {
+        _cameraConfig.update { it.copy(showGrid = !it.showGrid) }
+    }
+
     fun setExposureCompensation(ev: Int) {
         updateLiveCameraConfig { it.copy(exposureCompensation = ev) }
     }
