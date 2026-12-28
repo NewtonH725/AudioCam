@@ -496,17 +496,12 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 }
             }
 
-            // Floating Dock inferiore compatto con tasto otturatore centrato esattamente
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(26.dp),
-                modifier = Modifier.fillMaxWidth()
+            // Barra inferiore pulita sullo spazio nero (senza riquadro contenitore, otturatore centrato)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                ) {
                     // Controlli sinistra: Anteprima ultima clip + Mixer + WB
                     Row(
                         modifier = Modifier.align(Alignment.CenterStart),
@@ -680,7 +675,6 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         }
                     }
                 }
-            }
         }
     }
 
