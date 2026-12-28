@@ -252,25 +252,25 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     modifier = Modifier
                         .clickable(enabled = !recording.isRecording) { showSettings = true }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "${cameraConfig.resolution.label} ${effectiveFps}fps",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
                     Text(
                         text = if (isHdr) "HLG10" else "SDR8",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isHdr) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f)
                     )
                     if (stabLabel != null) {
                         Text(
                             text = stabLabel,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
                                 MaterialTheme.colorScheme.secondary
@@ -281,14 +281,14 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     }
                     Text(
                         text = if (isLandscapeClip) "16:9" else "9:16",
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White.copy(alpha = 0.72f)
                     )
                     if (recording.isRecording) {
                         Text(
                             text = "● ${formatDuration(recording.durationMs)}",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -306,13 +306,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleTorch()
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = if (cameraConfig.torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
                                 contentDescription = "Torcia",
                                 tint = if (cameraConfig.torchEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -321,25 +321,25 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.toggleGrid()
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = if (cameraConfig.showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
                             contentDescription = "Griglia dei terzi",
                             tint = if (cameraConfig.showGrid) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(
                         onClick = { if (!recording.isRecording) showSettings = true },
                         enabled = !recording.isRecording,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Settings,
                             contentDescription = "Impostazioni",
                             tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -476,18 +476,18 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .background(pillBg)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.setZoom(stop)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = 13.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
-                                fontSize = if (selected) 12.sp else 11.5.sp,
+                                fontSize = if (selected) 13.5.sp else 12.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = textColor
                             )
@@ -499,13 +499,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
             // Floating Dock inferiore compatto con tasto otturatore centrato esattamente
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(26.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     // Controlli sinistra: Anteprima ultima clip + Mixer + WB
                     Row(
@@ -516,8 +516,8 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         // Anteprima primo frame ultima clip (apre la Galleria / player video)
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                 .border(
                                     width = 1.5.dp,
@@ -526,7 +526,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     } else {
                                         Color.White.copy(alpha = 0.25f)
                                     },
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(11.dp)
                                 )
                                 .clickable(enabled = !recording.isRecording && recording.lastSavedUri != null) {
                                     val uri = recording.lastSavedUri ?: return@clickable
@@ -554,25 +554,25 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     Icons.Rounded.PlayArrow,
                                     contentDescription = "Nessuna clip",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
                         FilledTonalIconButton(
                             onClick = { showMixer = !showMixer },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (showMixer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = if (showMixer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                             )
                         ) {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Mixer Audio", modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Mixer Audio", modifier = Modifier.size(19.dp))
                         }
 
                         FilledTonalIconButton(
                             onClick = { showWb = !showWb },
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (showWb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                                 contentColor = if (showWb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
@@ -580,7 +580,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         ) {
                             Text(
                                 text = "WB",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = (-0.5).sp
                             )
@@ -589,12 +589,12 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
 
                     // Shutter Button rosso centrato esattamente al centro della barra
                     val innerSize by animateDpAsState(
-                        targetValue = if (recording.isRecording) 22.dp else 42.dp,
+                        targetValue = if (recording.isRecording) 24.dp else 46.dp,
                         animationSpec = spatialSpring,
                         label = "shutterSize"
                     )
                     val innerCorner by animateDpAsState(
-                        targetValue = if (recording.isRecording) 6.dp else 21.dp,
+                        targetValue = if (recording.isRecording) 7.dp else 23.dp,
                         animationSpec = spatialSpring,
                         label = "shutterCorner"
                     )
@@ -606,9 +606,9 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size((54 * scaleHint).dp)
+                            .size((60 * scaleHint).dp)
                             .clip(CircleShape)
-                            .border(2.5.dp, Color.White, CircleShape)
+                            .border(3.dp, Color.White, CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewModel.toggleRecording()
@@ -637,7 +637,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             },
                             shape = CircleShape,
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(40.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -645,14 +645,14 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.ScreenRotation,
                                     contentDescription = "Orientamento Video",
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(16.dp),
                                     tint = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
@@ -661,7 +661,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                         OrientationLock.PORTRAIT -> "9:16"
                                         OrientationLock.LANDSCAPE -> "16:9"
                                     },
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
                                 )
@@ -671,12 +671,12 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         FilledTonalIconButton(
                             onClick = { if (!recording.isRecording) viewModel.toggleCameraFacing() },
                             enabled = !recording.isRecording,
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(40.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                             )
                         ) {
-                            Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambia Camera", modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambia Camera", modifier = Modifier.size(19.dp))
                         }
                     }
                 }
@@ -794,7 +794,7 @@ private fun ExpressiveAudioMixerCard(
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             ChannelControlRow(
                 label = if (djiConnected) "DJI Mic Mini" else "DJI (Offline)",
                 gainDb = djiGainDb,
@@ -812,9 +812,9 @@ private fun ExpressiveAudioMixerCard(
                 onToggleMute = onToggleAmbientMute
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Master", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(64.dp))
+                Text("Master", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(70.dp))
                 SegmentedVuMeter(db = masterMeterDb, modifier = Modifier.weight(1f))
-                Text("${masterMeterDb.roundToInt()} dB", fontSize = 9.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${masterMeterDb.roundToInt()} dB", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -823,23 +823,23 @@ private fun ExpressiveAudioMixerCard(
             ) {
                 Surface(
                     color = if (antiEchoDucking) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(11.dp),
                     modifier = Modifier.clickable { onToggleAntiEcho() }
                 ) {
                     Text(
                         text = if (antiEchoDucking) "Anti-Eco ON" else "Anti-Eco OFF",
-                        fontSize = 9.5.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (antiEchoDucking) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-                Text("Sync ${djiDelayMs}ms", fontSize = 9.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Sync ${djiDelayMs}ms", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Slider(
                     value = djiDelayMs.toFloat(),
                     onValueChange = { onDjiDelayChange(it.roundToInt()) },
                     valueRange = 0f..300f,
-                    modifier = Modifier.weight(1f).height(22.dp)
+                    modifier = Modifier.weight(1f).height(26.dp)
                 )
             }
         }
@@ -855,24 +855,24 @@ private fun ChannelControlRow(
     onGainChange: (Float) -> Unit,
     onToggleMute: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(74.dp))
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(82.dp))
             Slider(
                 value = gainDb,
                 onValueChange = onGainChange,
                 valueRange = -24f..12f,
-                modifier = Modifier.weight(1f).height(24.dp)
+                modifier = Modifier.weight(1f).height(28.dp)
             )
             Text(
                 text = "${gainDb.roundToInt()} dB",
-                fontSize = 9.5.sp,
+                fontSize = 10.5.sp,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(36.dp)
+                modifier = Modifier.width(40.dp)
             )
             FilledTonalIconButton(
                 onClick = onToggleMute,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(30.dp),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = if (muted) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest
                 )
@@ -881,7 +881,7 @@ private fun ChannelControlRow(
                     imageVector = if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                     contentDescription = "Mute $label",
                     tint = if (muted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -895,7 +895,7 @@ private fun SegmentedVuMeter(db: Float, modifier: Modifier = Modifier) {
     val totalSegments = 16
     val litSegments = (norm * totalSegments).roundToInt()
     Row(
-        modifier = modifier.height(4.dp),
+        modifier = modifier.height(5.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         for (i in 0 until totalSegments) {
@@ -909,8 +909,8 @@ private fun SegmentedVuMeter(db: Float, modifier: Modifier = Modifier) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(2.5.dp))
                     .background(segColor)
             )
         }
@@ -928,17 +928,17 @@ private fun ExpressiveWhiteBalanceCard(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 items(WhiteBalanceMode.entries) { wbMode ->
                     FilterChip(
                         selected = mode == wbMode,
                         onClick = { onModeSelected(wbMode) },
-                        label = { Text(wbMode.label, fontSize = 9.5.sp) },
-                        modifier = Modifier.height(26.dp)
+                        label = { Text(wbMode.label, fontSize = 10.5.sp) },
+                        modifier = Modifier.height(30.dp)
                     )
                 }
             }
@@ -946,7 +946,7 @@ private fun ExpressiveWhiteBalanceCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(3.5.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(
                             Brush.horizontalGradient(
@@ -955,18 +955,18 @@ private fun ExpressiveWhiteBalanceCard(
                         )
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${kelvin}K", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(48.dp))
+                    Text("${kelvin}K", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(54.dp))
                     Slider(
                         value = kelvin.toFloat(),
                         onValueChange = { onKelvinChange(it.roundToInt()) },
                         valueRange = WhiteBalanceMath.MIN_KELVIN.toFloat()..WhiteBalanceMath.MAX_KELVIN.toFloat(),
-                        modifier = Modifier.weight(1f).height(24.dp)
+                        modifier = Modifier.weight(1f).height(28.dp)
                     )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp)
+                        .height(3.5.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(
                             Brush.horizontalGradient(
@@ -975,13 +975,13 @@ private fun ExpressiveWhiteBalanceCard(
                         )
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Tint $tint", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(48.dp))
+                    Text("Tint $tint", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(54.dp))
                     Slider(
                         value = tint.toFloat(),
                         onValueChange = { onTintChange(it.roundToInt()) },
                         valueRange = WhiteBalanceMath.MIN_TINT.toFloat()..WhiteBalanceMath.MAX_TINT.toFloat(),
                         colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.secondary),
-                        modifier = Modifier.weight(1f).height(24.dp)
+                        modifier = Modifier.weight(1f).height(28.dp)
                     )
                 }
             }
