@@ -62,6 +62,7 @@ data class CameraConfig(
     val exposureCompensation: Int = 0,
     val showGrid: Boolean = false,
     val showFocalLengthMm: Boolean = false,
+    val slowMotionHalfSpeed: Boolean = false,
     val horizonLock: Boolean = true,
     val saveGyroGcsv: Boolean = true,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()

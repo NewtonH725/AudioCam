@@ -305,7 +305,8 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 size = size,
                 fps = config.frameRate.fps,
                 hdr10Hlg = hdr10,
-                orientationHintDegrees = orientationHint
+                orientationHintDegrees = orientationHint,
+                slowMotionScale = if (config.slowMotionHalfSpeed) 2 else 1
             )
             mediaRecorder = recorder
             requestExclusiveAudioFocus()
@@ -563,12 +564,35 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         reopenSessionWithConfig { it.copy(resolution = res) }
     }
 
+    fun toggleSlowMotionHalfSpeed() {
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) return
+        val current = _cameraConfig.value
+        val nextSlowMo = !current.slowMotionHalfSpeed
+        if (nextSlowMo) {
+            val needsReopen = current.frameRate != FrameRate.FPS_60 ||
+                current.dynamicRange == DynamicRangeMode.HDR_HLG10
+            if (needsReopen) {
+                reopenSessionWithConfig {
+                    it.copy(
+                        slowMotionHalfSpeed = true,
+                        frameRate = FrameRate.FPS_60,
+                        dynamicRange = DynamicRangeMode.SDR_8BIT
+                    )
+                }
+            } else {
+                _cameraConfig.update { it.copy(slowMotionHalfSpeed = true) }
+            }
+        } else {
+            _cameraConfig.update { it.copy(slowMotionHalfSpeed = false) }
+        }
+    }
+
     fun setFrameRate(fps: FrameRate) {
         reopenSessionWithConfig {
             if (fps == FrameRate.FPS_60) {
                 it.copy(frameRate = fps, dynamicRange = DynamicRangeMode.SDR_8BIT)
             } else {
-                it.copy(frameRate = fps)
+                it.copy(frameRate = fps, slowMotionHalfSpeed = false)
             }
         }
     }
@@ -581,7 +605,12 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     it.stabilization
                 }
-                it.copy(dynamicRange = mode, frameRate = FrameRate.FPS_30, stabilization = nextStab)
+                it.copy(
+                    dynamicRange = mode,
+                    frameRate = FrameRate.FPS_30,
+                    slowMotionHalfSpeed = false,
+                    stabilization = nextStab
+                )
             } else {
                 it.copy(dynamicRange = mode)
             }

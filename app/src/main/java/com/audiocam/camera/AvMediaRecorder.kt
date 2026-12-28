@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.audiocam.audio.AudioSlowMotion
 import com.audiocam.audio.DualAudioCaptureEngine
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,6 +65,9 @@ class AvMediaRecorder(private val context: Context) {
     private val firstVideoPtsUs = AtomicLong(-1L)
     private var lastVideoPtsUs = -1L
     private var lastAudioPtsUs = -1L
+    private var slowMotionScale = 1
+    private var totalAudioOutputFrames = 0L
+    private val audioSlowMoState = AudioSlowMotion.State()
     private val audioQueue = ArrayBlockingQueue<AudioChunk>(64)
 
     private var videoDrainThread: Thread? = null
@@ -74,10 +78,13 @@ class AvMediaRecorder(private val context: Context) {
         size: Size,
         fps: Int,
         hdr10Hlg: Boolean,
-        orientationHintDegrees: Int
+        orientationHintDegrees: Int,
+        slowMotionScale: Int = 1
     ): Surface {
+        this.slowMotionScale = slowMotionScale.coerceIn(1, 2)
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val fileName = "AudioCam_$timestamp.mp4"
+        val suffix = if (this.slowMotionScale > 1) "_slomo" else ""
+        val fileName = "AudioCam_$timestamp$suffix.mp4"
         outputFileName = fileName
 
         val values = ContentValues().apply {
@@ -103,11 +110,15 @@ class AvMediaRecorder(private val context: Context) {
             fps >= 60 -> 24_000_000
             else -> 18_000_000
         }
+        val outputFps = (fps / this.slowMotionScale).coerceAtLeast(15)
         val videoMime = MediaFormat.MIMETYPE_VIDEO_HEVC
         val videoFormat = MediaFormat.createVideoFormat(videoMime, size.width, size.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, outputFps)
+            if (this@AvMediaRecorder.slowMotionScale > 1) {
+                setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+            }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (hdr10Hlg) {
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
@@ -148,6 +159,8 @@ class AvMediaRecorder(private val context: Context) {
         firstVideoPtsUs.set(-1L)
         lastVideoPtsUs = -1L
         lastAudioPtsUs = -1L
+        totalAudioOutputFrames = 0L
+        audioSlowMoState.reset()
         videoTrackIndex = -1
         audioTrackIndex = -1
         muxerStarted = false
@@ -253,18 +266,42 @@ class AvMediaRecorder(private val context: Context) {
         while (running.get() || audioQueue.isNotEmpty()) {
             val chunk = audioQueue.poll(30, TimeUnit.MILLISECONDS)
             if (chunk != null) {
-                val inputIndex = encoder.dequeueInputBuffer(10_000)
-                if (inputIndex >= 0) {
-                    val buf = encoder.getInputBuffer(inputIndex)
-                    buf?.clear()
-                    buf?.put(chunk.data, 0, chunk.size)
-                    encoder.queueInputBuffer(inputIndex, 0, chunk.size, chunk.ptsUs, 0)
+                val pcmBytes: ByteArray
+                val totalSize: Int
+                if (slowMotionScale == 2) {
+                    pcmBytes = AudioSlowMotion.stretch2xStereoPcm16(chunk.data, chunk.size, audioSlowMoState)
+                    totalSize = pcmBytes.size
+                } else {
+                    pcmBytes = chunk.data
+                    totalSize = chunk.size
+                }
+                var offset = 0
+                while (offset < totalSize) {
+                    val inputIndex = encoder.dequeueInputBuffer(10_000)
+                    if (inputIndex < 0) break
+                    val buf = encoder.getInputBuffer(inputIndex) ?: break
+                    buf.clear()
+                    val toWrite = minOf(totalSize - offset, buf.remaining()) and 0x7FFFFFFC
+                    if (toWrite <= 0) break
+                    buf.put(pcmBytes, offset, toWrite)
+                    val ptsUs = if (slowMotionScale > 1) {
+                        (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
+                    } else {
+                        chunk.ptsUs
+                    }
+                    encoder.queueInputBuffer(inputIndex, 0, toWrite, ptsUs, 0)
+                    totalAudioOutputFrames += (toWrite / 4).toLong()
+                    offset += toWrite
                 }
             }
         }
         val inputIndex = encoder.dequeueInputBuffer(50_000)
         if (inputIndex >= 0) {
-            val eosPts = ((SystemClock.elapsedRealtimeNanos() - baseTimeNs.get()) / 1000L).coerceAtLeast(0L)
+            val eosPts = if (slowMotionScale > 1) {
+                (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
+            } else {
+                ((SystemClock.elapsedRealtimeNanos() - baseTimeNs.get()) / 1000L).coerceAtLeast(0L)
+            }
             encoder.queueInputBuffer(
                 inputIndex,
                 0,
@@ -310,7 +347,7 @@ class AvMediaRecorder(private val context: Context) {
                     if (encodedData != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                         if (isVideo) {
                             firstVideoPtsUs.compareAndSet(-1L, info.presentationTimeUs)
-                            val normalized = (info.presentationTimeUs - firstVideoPtsUs.get()).coerceAtLeast(0L)
+                            val normalized = ((info.presentationTimeUs - firstVideoPtsUs.get()).coerceAtLeast(0L)) * slowMotionScale
                             info.presentationTimeUs = if (normalized <= lastVideoPtsUs) lastVideoPtsUs + 1L else normalized
                             lastVideoPtsUs = info.presentationTimeUs
                         } else {
