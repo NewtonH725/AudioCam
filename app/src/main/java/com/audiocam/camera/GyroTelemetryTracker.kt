@@ -41,7 +41,11 @@ class GyroTelemetryTracker(context: Context) : SensorEventListener {
         lastGyroTimestampNs = -1L
         latestGravityRollRad = null
         gyroSensor?.let {
-            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+            try {
+                sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+            } catch (_: SecurityException) {
+                sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            }
         }
         rotSensor?.let {
             sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
