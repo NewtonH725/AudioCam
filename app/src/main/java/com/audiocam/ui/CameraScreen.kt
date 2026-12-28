@@ -472,8 +472,15 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 )
             }
 
-            // Selettore Zoom compatto
-            val zoomStops = listOf(0.5f, 1.0f, 2.0f, 5.0f).filter { it in caps.minZoom..caps.maxZoom }
+            // Selettore Zoom compatto (usa il minZoom reale del sensore per l'ultrawide, es. 0.5078x su Pixel 9 Pro XL)
+            val zoomStops = buildList {
+                if (caps.minZoom < 0.95f) {
+                    add(caps.minZoom)
+                }
+                listOf(1.0f, 2.0f, 5.0f).forEach { stop ->
+                    if (stop in caps.minZoom..caps.maxZoom) add(stop)
+                }
+            }
             if (zoomStops.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -500,6 +507,11 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     animationSpec = effectsSpring,
                                     label = "zoomBg"
                                 )
+                                val label = if (stop < 1f) {
+                                    String.format(java.util.Locale.US, "%.1fx", stop)
+                                } else {
+                                    "${stop.toInt()}x"
+                                }
                                 Surface(
                                     color = chipBg,
                                     shape = RoundedCornerShape(corner),
@@ -509,7 +521,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     }
                                 ) {
                                     Text(
-                                        text = if (stop < 1f) "${stop}x" else "${stop.toInt()}x",
+                                        text = label,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
