@@ -14,6 +14,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,9 +37,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
@@ -57,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,13 +72,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import com.audiocam.audio.AudioRoutingStatus
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
@@ -94,11 +110,24 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
     val mixerConfig by viewModel.mixerConfig.collectAsState()
     val recording by viewModel.recordingState.collectAsState()
     val deviceOrientation by viewModel.deviceOrientationDegrees.collectAsState()
+    val savedBanner by viewModel.savedBanner.collectAsState()
+
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
 
     var showMixer by remember { mutableStateOf(true) }
     var showWb by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showDiag by remember { mutableStateOf(false) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
+
+    LaunchedEffect(focusPoint) {
+        if (focusPoint != null) {
+            delay(1500)
+            focusPoint = null
+        }
+    }
 
     val spatialSpring = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.Dp>()
     val effectsSpring = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
@@ -107,28 +136,60 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Viewfinder Camera2 16:9 con setFixedSize(1920, 1080) per evitare stretching sul display 20:9
-        AndroidView(
+        // Viewfinder Camera2 16:9 con Tap-to-Focus + Pinch-to-Zoom
+        Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .aspectRatio(if (isLandscape) 16f / 9f else 9f / 16f),
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    holder.setFixedSize(1920, 1080)
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            viewModel.onPreviewSurfaceAvailable(holder.surface)
+                .aspectRatio(if (isLandscape) 16f / 9f else 9f / 16f)
+                .onSizeChanged { previewSize = it }
+                .pointerInput(caps.minZoom, caps.maxZoom) {
+                    detectTransformGestures { _, _, zoomChange, _ ->
+                        if (zoomChange != 1f) {
+                            val nextZoom = (cameraConfig.zoomRatio * zoomChange)
+                                .coerceIn(caps.minZoom, caps.maxZoom)
+                            viewModel.setZoom(nextZoom)
                         }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            viewModel.onPreviewSurfaceDestroyed()
-                        }
-                    })
+                    }
                 }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val w = previewSize.width.coerceAtLeast(1).toFloat()
+                        val h = previewSize.height.coerceAtLeast(1).toFloat()
+                        focusPoint = offset
+                        viewModel.tapToFocus(offset.x / w, offset.y / h)
+                    }
+                }
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.setFixedSize(1920, 1080)
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                viewModel.onPreviewSurfaceAvailable(holder.surface)
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                viewModel.onPreviewSurfaceDestroyed()
+                            }
+                        })
+                    }
+                }
+            )
+
+            focusPoint?.let { pt ->
+                val halfPx = with(density) { 28.dp.toPx() }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((pt.x - halfPx).roundToInt(), (pt.y - halfPx).roundToInt()) }
+                        .size(56.dp)
+                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                )
             }
-        )
+        }
 
         // Barra superiore espressiva
         Column(
@@ -218,6 +279,31 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (caps.supportsFlash && !cameraConfig.useFrontCamera) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleTorch()
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (cameraConfig.torchEnabled) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)
+                                },
+                                contentColor = if (cameraConfig.torchEnabled) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (cameraConfig.torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                                contentDescription = "Torcia"
+                            )
+                        }
+                    }
                     FilledTonalIconButton(
                         onClick = { showDiag = true },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -234,6 +320,22 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     ) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Impostazioni")
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = savedBanner != null, enter = fadeIn(), exit = fadeOut()) {
+                savedBanner?.let { msg ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -427,7 +529,10 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             .size((72 * scaleHint).dp)
                             .clip(CircleShape)
                             .border(3.5.dp, Color.White, CircleShape)
-                            .clickable { viewModel.toggleRecording() },
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.toggleRecording()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -436,6 +541,45 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 .clip(RoundedCornerShape(innerCorner))
                                 .background(MaterialTheme.colorScheme.error)
                         )
+                    }
+
+                    // Tasto diretto orientamento Portrait / Landscape / Auto sulla console
+                    Surface(
+                        color = if (cameraConfig.orientationLock == OrientationLock.AUTO) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .height(50.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.cycleOrientationLock()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.ScreenRotation,
+                                contentDescription = "Orientamento Video",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = when (cameraConfig.orientationLock) {
+                                    OrientationLock.AUTO -> "Auto"
+                                    OrientationLock.PORTRAIT -> "9:16"
+                                    OrientationLock.LANDSCAPE -> "16:9"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
                     FilledTonalIconButton(

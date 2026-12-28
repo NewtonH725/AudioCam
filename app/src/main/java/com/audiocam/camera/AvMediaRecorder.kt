@@ -322,7 +322,11 @@ class AvMediaRecorder(private val context: Context) {
                                 val track = if (isVideo) videoTrackIndex else audioTrackIndex
                                 encodedData.position(info.offset)
                                 encodedData.limit(info.offset + info.size)
-                                muxer?.writeSampleData(track, encodedData, info)
+                                try {
+                                    muxer?.writeSampleData(track, encodedData, info)
+                                } catch (t: Throwable) {
+                                    Log.e(TAG, "writeSampleData error (isVideo=$isVideo): ${t.message}")
+                                }
                             }
                         }
                     }

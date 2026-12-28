@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.os.Handler
@@ -107,11 +108,62 @@ class Camera2VideoController(context: Context) {
         cameraHandler.post {
             val session = captureSession ?: return@post
             val device = cameraDevice ?: return@post
+            if (previewSurface?.isValid != true) return@post
+            if (recordSurface != null && recordSurface?.isValid != true) return@post
             try {
                 val builder = buildRepeatingRequest(device, config, _capabilities.value)
                 session.setRepeatingRequest(builder.build(), null, cameraHandler)
             } catch (t: Throwable) {
                 Log.w(TAG, "updateLiveControls warning: ${t.message}")
+            }
+        }
+    }
+
+    fun tapToFocus(normX: Float, normY: Float, config: CameraConfig) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val device = cameraDevice ?: return@post
+            if (previewSurface?.isValid != true) return@post
+            val caps = _capabilities.value
+            val nx = normX.coerceIn(0f, 1f)
+            val ny = normY.coerceIn(0f, 1f)
+
+            // Mappa coordinate normalizzate schermo (portrait) su array sensore
+            val (sx, sy) = when (caps.sensorOrientation) {
+                90 -> ny to (1f - nx)
+                270 -> (1f - ny) to nx
+                180 -> (1f - nx) to (1f - ny)
+                else -> nx to ny
+            }
+            val w = caps.sensorActiveArrayWidth
+            val h = caps.sensorActiveArrayHeight
+            val boxW = (w * 0.14f).toInt().coerceAtLeast(64)
+            val boxH = (h * 0.14f).toInt().coerceAtLeast(64)
+            val left = (sx * w - boxW / 2f).toInt().coerceIn(0, (w - boxW).coerceAtLeast(0))
+            val top = (sy * h - boxH / 2f).toInt().coerceIn(0, (h - boxH).coerceAtLeast(0))
+            val rect = MeteringRectangle(left, top, boxW, boxH, MeteringRectangle.METERING_WEIGHT_MAX - 1)
+
+            try {
+                val afBuilder = buildRepeatingRequest(device, config, caps).apply {
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                    set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
+                    set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                }
+                session.capture(afBuilder.build(), null, cameraHandler)
+
+                cameraHandler.postDelayed({
+                    val s = captureSession ?: return@postDelayed
+                    val d = cameraDevice ?: return@postDelayed
+                    if (previewSurface?.isValid != true) return@postDelayed
+                    try {
+                        val resume = buildRepeatingRequest(d, config, _capabilities.value)
+                        s.setRepeatingRequest(resume.build(), null, cameraHandler)
+                    } catch (_: Throwable) {
+                    }
+                }, 3000L)
+            } catch (t: Throwable) {
+                Log.w(TAG, "tapToFocus warning: ${t.message}")
             }
         }
     }
@@ -208,6 +260,21 @@ class Camera2VideoController(context: Context) {
             val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
             val fpsRange = CameraCapabilities.pickBestFpsRange(caps.supportedFpsRanges, targetFps)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+
+            if (caps.aeCompMax > caps.aeCompMin) {
+                set(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    config.exposureCompensation.coerceIn(caps.aeCompMin, caps.aeCompMax)
+                )
+            }
+            val flashMode = if (config.torchEnabled && caps.supportsFlash && !config.useFrontCamera) {
+                CaptureRequest.FLASH_MODE_TORCH
+            } else {
+                CaptureRequest.FLASH_MODE_OFF
+            }
+            set(CaptureRequest.FLASH_MODE, flashMode)
 
             when (config.stabilization) {
                 StabilizationMode.PREVIEW_EIS_OIS -> {

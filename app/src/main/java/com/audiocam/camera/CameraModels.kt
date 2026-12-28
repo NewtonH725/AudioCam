@@ -56,6 +56,8 @@ data class CameraConfig(
     val stabilization: StabilizationMode = StabilizationMode.PREVIEW_EIS_OIS,
     val orientationLock: OrientationLock = OrientationLock.AUTO,
     val zoomRatio: Float = 1.0f,
+    val torchEnabled: Boolean = false,
+    val exposureCompensation: Int = 0,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()
 )
 
@@ -67,6 +69,12 @@ data class CameraCapabilitiesInfo(
     val supportsOis: Boolean = false,
     val supports60Fps: Boolean = false,
     val supportsManualColorCorrection: Boolean = false,
+    val supportsFlash: Boolean = false,
+    val aeCompMin: Int = 0,
+    val aeCompMax: Int = 0,
+    val aeCompStep: Float = 0f,
+    val sensorActiveArrayWidth: Int = 4000,
+    val sensorActiveArrayHeight: Int = 3000,
     val minZoom: Float = 1.0f,
     val maxZoom: Float = 1.0f,
     val supportedSizes: List<Size> = emptyList(),

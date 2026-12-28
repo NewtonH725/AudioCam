@@ -1,6 +1,11 @@
 package com.audiocam.ui
 
 import android.app.Application
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Environment
+import android.os.StatFs
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -35,12 +40,18 @@ import kotlinx.coroutines.launch
 
 class AudioCamViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        private const val MIN_FREE_STORAGE_BYTES = 500L * 1024L * 1024L
+    }
+
+    private val audioManager = application.getSystemService(AudioManager::class.java)
     private val deviceMonitor = AudioDeviceMonitor(application)
     private val usbUacInspector = UsbUacInspector(application)
     private val usbUacSource = UsbUacCaptureSource(application)
     private val audioEngine = DualAudioCaptureEngine(deviceMonitor, usbUacInspector, usbUacSource)
     private val cameraController = Camera2VideoController(application)
     private var mediaRecorder: AvMediaRecorder? = null
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
 
     val audioDevices: StateFlow<AudioDeviceState> = deviceMonitor.deviceState
     val audioLevels: StateFlow<AudioLevels> = audioEngine.levels
@@ -58,6 +69,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private val _deviceOrientationDegrees = MutableStateFlow(0)
     val deviceOrientationDegrees: StateFlow<Int> = _deviceOrientationDegrees.asStateFlow()
+
+    private val _savedBanner = MutableStateFlow<String?>(null)
+    val savedBanner: StateFlow<String?> = _savedBanner.asStateFlow()
 
     private var previewSurface: Surface? = null
     private var timerJob: Job? = null
@@ -116,6 +130,16 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         _cameraConfig.update { it.copy(orientationLock = lock) }
     }
 
+    fun cycleOrientationLock() {
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) return
+        val next = when (_cameraConfig.value.orientationLock) {
+            OrientationLock.AUTO -> OrientationLock.PORTRAIT
+            OrientationLock.PORTRAIT -> OrientationLock.LANDSCAPE
+            OrientationLock.LANDSCAPE -> OrientationLock.AUTO
+        }
+        _cameraConfig.update { it.copy(orientationLock = next) }
+    }
+
     fun onPreviewSurfaceAvailable(surface: Surface) {
         previewSurface = surface
         cameraController.openCamera(
@@ -143,8 +167,44 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun hasEnoughStorage(): Boolean {
+        return try {
+            val stat = StatFs(Environment.getExternalStorageDirectory().path)
+            stat.availableBytes >= MIN_FREE_STORAGE_BYTES
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun requestExclusiveAudioFocus() {
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            .build()
+        activeAudioFocusRequest = req
+        audioManager?.requestAudioFocus(req)
+    }
+
+    private fun abandonAudioFocus() {
+        activeAudioFocusRequest?.let { req ->
+            audioManager?.abandonAudioFocusRequest(req)
+        }
+        activeAudioFocusRequest = null
+    }
+
     private fun startRecording() {
         val preview = previewSurface ?: return
+        if (!hasEnoughStorage()) {
+            _recordingState.update {
+                it.copy(errorMessage = "Spazio di archiviazione insufficiente (< 500 MB liberi).")
+            }
+            return
+        }
+
         val config = _cameraConfig.value
         val caps = cameraCapabilities.value
         val size = CameraCapabilities.pickBestSize(caps.supportedSizes, config.resolution)
@@ -170,6 +230,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 orientationHintDegrees = orientationHint
             )
             mediaRecorder = recorder
+            requestExclusiveAudioFocus()
             _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)
 
             cameraController.openCamera(
@@ -187,6 +248,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 },
                 onError = { msg ->
                     audioEngine.setPcmSink(null)
+                    abandonAudioFocus()
                     if (mediaRecorder === recorder) {
                         mediaRecorder = null
                     }
@@ -200,6 +262,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             recorder.stopAndRelease()
             mediaRecorder = null
             audioEngine.setPcmSink(null)
+            abandonAudioFocus()
             _recordingState.update { it.copy(isRecording = false, errorMessage = "Errore avvio rec: ${t.message}") }
         }
     }
@@ -208,24 +271,34 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         timerJob?.cancel()
         timerJob = null
         audioEngine.setPcmSink(null)
+        abandonAudioFocus()
 
         val recorder = mediaRecorder
         mediaRecorder = null
         _recordingState.update { it.copy(isRecording = false, isFinalizing = true) }
 
+        // Prima scollega recordSurface dalla sessione Camera2, poi finalizza il muxer
+        previewSurface?.let { preview ->
+            if (preview.isValid) {
+                cameraController.openCamera(
+                    previewSurface = preview,
+                    config = _cameraConfig.value,
+                    recordSurface = null
+                )
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
+            delay(120)
             val savedName = recorder?.stopAndRelease()
             _recordingState.update {
                 it.copy(isRecording = false, isFinalizing = false, lastSavedFileName = savedName)
             }
-        }
-
-        previewSurface?.let { preview ->
-            cameraController.openCamera(
-                previewSurface = preview,
-                config = _cameraConfig.value,
-                recordSurface = null
-            )
+            if (!savedName.isNullOrBlank()) {
+                _savedBanner.value = "Salvato: $savedName"
+                delay(3000)
+                _savedBanner.value = null
+            }
         }
     }
 
@@ -242,6 +315,18 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     fun setZoom(zoom: Float) {
         updateLiveCameraConfig { it.copy(zoomRatio = zoom) }
+    }
+
+    fun toggleTorch() {
+        updateLiveCameraConfig { it.copy(torchEnabled = !it.torchEnabled) }
+    }
+
+    fun setExposureCompensation(ev: Int) {
+        updateLiveCameraConfig { it.copy(exposureCompensation = ev) }
+    }
+
+    fun tapToFocus(normX: Float, normY: Float) {
+        cameraController.tapToFocus(normX, normY, _cameraConfig.value)
     }
 
     fun setWhiteBalanceMode(mode: WhiteBalanceMode) {
@@ -301,7 +386,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleCameraFacing() {
-        reopenSessionWithConfig { it.copy(useFrontCamera = !it.useFrontCamera, zoomRatio = 1.0f) }
+        reopenSessionWithConfig {
+            it.copy(useFrontCamera = !it.useFrontCamera, zoomRatio = 1.0f, torchEnabled = false)
+        }
     }
 
     fun updateMixer(transform: (AudioMixerConfig) -> AudioMixerConfig) {
@@ -325,13 +412,16 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val next = transform(_cameraConfig.value)
         _cameraConfig.value = next
         previewSurface?.let { preview ->
-            cameraController.openCamera(previewSurface = preview, config = next)
+            if (preview.isValid) {
+                cameraController.openCamera(previewSurface = preview, config = next)
+            }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
+        abandonAudioFocus()
         audioEngine.stop()
         deviceMonitor.stop()
         cameraController.release()

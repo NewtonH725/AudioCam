@@ -59,6 +59,10 @@ object CameraCapabilities {
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
         val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        val aeRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        val aeStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+        val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
 
         return CameraCapabilitiesInfo(
             cameraId = cameraId,
@@ -68,6 +72,12 @@ object CameraCapabilities {
             supportsOis = supportsOis,
             supports60Fps = supports60Fps,
             supportsManualColorCorrection = supportsManualColor,
+            supportsFlash = supportsFlash,
+            aeCompMin = aeRange?.lower ?: 0,
+            aeCompMax = aeRange?.upper ?: 0,
+            aeCompStep = aeStep,
+            sensorActiveArrayWidth = activeArray?.width() ?: 4000,
+            sensorActiveArrayHeight = activeArray?.height() ?: 3000,
             minZoom = minZoom,
             maxZoom = maxZoom,
             supportedSizes = sizes,
