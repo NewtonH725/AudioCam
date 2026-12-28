@@ -17,14 +17,15 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Motore di cattura audio dual-stream:
- * - Stream 1: DJI Mic Mini RX (USB-C)
- * - Stream 2: Microfoni integrati Pixel 9 Pro XL
- * Cattura in PCM 16-bit (massima compatibilita USB Audio Class / HAL Android)
- * ed esegue il mix stereo 48 kHz in tempo reale con compensazione drift via AudioRingBuffer.
+ * - Stream 1 (DJI Mic Mini RX): Path B diretto via USB Host UAC Isochronous (`UsbUacCaptureSource`)
+ *   bypassando Android AudioFlinger per evitare ROUTING_CONFLICT.
+ * - Stream 2 (Pixel 9 Pro XL): `AudioRecord` PCM 16-bit sul microfono integrato (`TYPE_BUILTIN_MIC`).
+ * Esegue il mix stereo 48 kHz in tempo reale con compensazione drift via `AudioRingBuffer`.
  */
 class DualAudioCaptureEngine(
     private val deviceMonitor: AudioDeviceMonitor,
-    private val usbUacInspector: UsbUacInspector
+    private val usbUacInspector: UsbUacInspector,
+    private val usbUacSource: UsbUacCaptureSource
 ) {
     companion object {
         private const val TAG = "AudioCamAudio"
@@ -39,6 +40,9 @@ class DualAudioCaptureEngine(
     private val _diagnostics = MutableStateFlow(AudioEngineDiagnostics())
     val diagnostics: StateFlow<AudioEngineDiagnostics> = _diagnostics.asStateFlow()
 
+    private val _needsUsbPermission = MutableStateFlow(false)
+    val needsUsbPermission: StateFlow<Boolean> = _needsUsbPermission.asStateFlow()
+
     private val mixerConfig = AtomicReference(AudioMixerConfig())
     private val running = AtomicBoolean(false)
 
@@ -50,6 +54,8 @@ class DualAudioCaptureEngine(
     private var ambientRecord: AudioRecord? = null
     private var djiChannels = 1
     private var ambientChannels = 1
+    private var djiUsingUsbUac = false
+    private var djiUacName: String? = null
 
     private var djiRing: AudioRingBuffer? = null
     private var ambientRing: AudioRingBuffer? = null
@@ -70,42 +76,79 @@ class DualAudioCaptureEngine(
         pcmSink = sink
     }
 
+    fun isUsbUacActive(): Boolean = djiUsingUsbUac && usbUacSource.isCapturing
+
+    fun requestUsbPermissionIfNeeded(): Boolean {
+        val uacCfg = usbUacSource.findCaptureDevice() ?: return false
+        if (!usbUacSource.hasPermission(uacCfg.device)) {
+            usbUacSource.requestPermission(uacCfg.device)
+            return true
+        }
+        return false
+    }
+
     @Synchronized
     fun start() {
         if (running.get()) return
         deviceMonitor.refresh()
+        val uacCfg = usbUacSource.findCaptureDevice()
         val usbDevice = deviceMonitor.getUsbAudioDeviceInfo()
         val builtinDevice = deviceMonitor.getBuiltinAudioDeviceInfo()
 
-        if (usbDevice == null && builtinDevice == null) {
-            Log.w(TAG, "Nessun microfono disponibile per avviare la cattura")
-            return
+        djiUsingUsbUac = false
+        djiUacName = null
+        _needsUsbPermission.value = false
+
+        val ringSamplesPerCh = (SAMPLE_RATE * RING_CAPACITY_MS) / 1000
+        djiReadFrames.set(0L)
+        ambientReadFrames.set(0L)
+
+        // Path B: se il DJI Mic Mini UAC e presente ed ha permesso USB, leggiamolo direttamente via usbdevfs
+        var uacStarted = false
+        if (uacCfg != null) {
+            if (usbUacSource.hasPermission(uacCfg.device)) {
+                djiChannels = uacCfg.channels
+                val ring = AudioRingBuffer(ringSamplesPerCh * djiChannels)
+                djiRing = ring
+                uacStarted = usbUacSource.start(uacCfg) { samples, count ->
+                    ring.write(samples, 0, count)
+                    djiReadFrames.addAndGet((count / djiChannels).toLong())
+                }
+                if (uacStarted) {
+                    djiUsingUsbUac = true
+                    djiUacName = "${uacCfg.device.productName ?: "USB Mic"} (USB UAC)"
+                }
+            } else {
+                _needsUsbPermission.value = true
+                Log.i(TAG, "Dispositivo USB UAC trovato (${uacCfg.device.productName}), richiesta permesso USB")
+                usbUacSource.requestPermission(uacCfg.device)
+            }
         }
 
-        val djiTuple = usbDevice?.let {
-            createAudioRecord(MediaRecorder.AudioSource.UNPROCESSED, it)
-                ?: createAudioRecord(MediaRecorder.AudioSource.MIC, it)
-        }
+        // Microfono integrato Pixel via AudioRecord (sempre indipendente quando Path B gestisce l'USB)
         val ambTuple = builtinDevice?.let {
             createAudioRecord(MediaRecorder.AudioSource.CAMCORDER, it)
                 ?: createAudioRecord(MediaRecorder.AudioSource.MIC, it)
         }
-
-        djiRecord = djiTuple?.first
-        djiChannels = djiTuple?.second ?: 1
         ambientRecord = ambTuple?.first
         ambientChannels = ambTuple?.second ?: 1
+        ambientRing = AudioRingBuffer(ringSamplesPerCh * ambientChannels)
 
-        if (djiRecord == null && ambientRecord == null) {
-            Log.e(TAG, "Impossibile inizializzare AudioRecord su entrambe le sorgenti")
-            return
+        // Fallback Path A solo se UAC non e disponibile e nessun builtin e stato aperto
+        if (!uacStarted && usbDevice != null && ambientRecord == null) {
+            val djiTuple = createAudioRecord(MediaRecorder.AudioSource.MIC, usbDevice)
+            djiRecord = djiTuple?.first
+            djiChannels = djiTuple?.second ?: 1
+            djiRing = AudioRingBuffer(ringSamplesPerCh * djiChannels)
+        } else if (!uacStarted) {
+            djiRecord = null
+            djiRing = AudioRingBuffer(ringSamplesPerCh)
         }
 
-        val ringSamplesPerCh = (SAMPLE_RATE * RING_CAPACITY_MS) / 1000
-        djiRing = AudioRingBuffer(ringSamplesPerCh * djiChannels)
-        ambientRing = AudioRingBuffer(ringSamplesPerCh * ambientChannels)
-        djiReadFrames.set(0L)
-        ambientReadFrames.set(0L)
+        if (!djiUsingUsbUac && djiRecord == null && ambientRecord == null) {
+            Log.e(TAG, "Nessuna sorgente audio inizializzata")
+            return
+        }
 
         running.set(true)
 
@@ -123,8 +166,12 @@ class DualAudioCaptureEngine(
 
     @Synchronized
     fun stop() {
-        if (!running.getAndSet(false)) return
+        if (!running.getAndSet(false)) {
+            usbUacSource.stop()
+            return
+        }
 
+        usbUacSource.stop()
         stopRecordOnly(djiRecord)
         stopRecordOnly(ambientRecord)
 
@@ -142,6 +189,8 @@ class DualAudioCaptureEngine(
         releaseRecordOnly(ambientRecord)
         djiRecord = null
         ambientRecord = null
+        djiUsingUsbUac = false
+        djiUacName = null
         _levels.value = AudioLevels()
         _diagnostics.value = AudioEngineDiagnostics(usbUacSummary = usbUacInspector.summarizeConnectedUacDevices())
     }
@@ -229,7 +278,7 @@ class DualAudioCaptureEngine(
         var nextDeadlineNs = SystemClock.elapsedRealtimeNanos()
 
         while (running.get()) {
-            val djiActive = djiRecord != null
+            val djiActive = djiUsingUsbUac || djiRecord != null
             val ambActive = ambientRecord != null
 
             if (djiActive) {
@@ -288,6 +337,8 @@ class DualAudioCaptureEngine(
         val ambRouted = ambientRecord?.routedDevice
 
         val status = when {
+            djiUsingUsbUac && ambientRecord != null -> AudioRoutingStatus.DUAL_ACTIVE
+            djiUsingUsbUac -> AudioRoutingStatus.USB_ONLY
             djiRecord != null && ambientRecord != null -> {
                 if (djiRouted != null && ambRouted != null && djiRouted.id == ambRouted.id) {
                     AudioRoutingStatus.ROUTING_CONFLICT
@@ -302,8 +353,8 @@ class DualAudioCaptureEngine(
 
         _diagnostics.value = AudioEngineDiagnostics(
             routingStatus = status,
-            djiRoutedDeviceName = djiRouted?.productName?.toString(),
-            djiRoutedDeviceId = djiRouted?.id,
+            djiRoutedDeviceName = if (djiUsingUsbUac) djiUacName else djiRouted?.productName?.toString(),
+            djiRoutedDeviceId = if (djiUsingUsbUac) 999 else djiRouted?.id,
             ambientRoutedDeviceName = ambRouted?.productName?.toString(),
             ambientRoutedDeviceId = ambRouted?.id,
             djiUnderruns = djiRing?.underruns ?: 0L,

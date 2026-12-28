@@ -10,6 +10,7 @@ import com.audiocam.audio.AudioEngineDiagnostics
 import com.audiocam.audio.AudioLevels
 import com.audiocam.audio.AudioMixerConfig
 import com.audiocam.audio.DualAudioCaptureEngine
+import com.audiocam.audio.UsbUacCaptureSource
 import com.audiocam.audio.UsbUacInspector
 import com.audiocam.camera.AvMediaRecorder
 import com.audiocam.camera.Camera2VideoController
@@ -35,7 +36,8 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private val deviceMonitor = AudioDeviceMonitor(application)
     private val usbUacInspector = UsbUacInspector(application)
-    private val audioEngine = DualAudioCaptureEngine(deviceMonitor, usbUacInspector)
+    private val usbUacSource = UsbUacCaptureSource(application)
+    private val audioEngine = DualAudioCaptureEngine(deviceMonitor, usbUacInspector, usbUacSource)
     private val cameraController = Camera2VideoController(application)
     private var mediaRecorder: AvMediaRecorder? = null
 
@@ -64,7 +66,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 if (currentUsbId != lastUsbId) {
                     lastUsbId = currentUsbId
                     if (!_recordingState.value.isRecording && !_recordingState.value.isFinalizing && previewSurface != null) {
-                        audioEngine.restart()
+                        if (currentUsbId == null || !audioEngine.isUsbUacActive()) {
+                            audioEngine.restart()
+                        }
                     }
                 }
             }
@@ -86,6 +90,18 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
         audioEngine.stop()
         deviceMonitor.stop()
+    }
+
+    fun onUsbPermissionGranted() {
+        if (!_recordingState.value.isRecording) {
+            audioEngine.restart()
+        }
+    }
+
+    fun onUsbDeviceChanged() {
+        if (!_recordingState.value.isRecording) {
+            audioEngine.restart()
+        }
     }
 
     fun onPreviewSurfaceAvailable(surface: Surface) {

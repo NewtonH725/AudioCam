@@ -34,8 +34,10 @@ Mixarle in tempo reale a **48 kHz, 2 canali (Stereo)** e muxarle nel file MP4 fi
 6. **Sincronia A/V**:
    - `AvMediaRecorder` utilizza un'origine temporale monotonica condivisa `SystemClock.elapsedRealtimeNanos() / 1000L` (`t0Us`) fissata al primo frame video/audio valido.
 
-## 3. Piano di Fallback (Path B — USB Host UAC Isochronous)
-Se i test fisici su Pixel 9 Pro XL (`python3 execution/device_diagnostics.py`) mostrano che AudioFlinger HAL blocca la cattura concorrente USB + Built-in (`ROUTING_CONFLICT` persistente):
-- `UsbUacInspector` già ispeziona i descrittori `UsbManager` (`USB_CLASS_AUDIO`).
-- Il passo successivo documentato prevede l'apertura diretta dell'interfaccia USB Audio Class tramite `UsbManager.openDevice()` + NDK/libusb isochronous transfer in C++ per leggere il flusso PCM del DJI Mic Mini bypassando AudioFlinger, lasciando `AudioRecord` libero sul microfono integrato del Pixel.
-- **Regola**: Non implementare Path B finché `device_diagnostics.py` e il test reale su Pixel non confermano un `ROUTING_CONFLICT` su Path A.
+## 3. Architettura Attiva (Path B — USB Host UAC Isochronous + AudioRecord Pixel)
+I test dal vivo su **Google Pixel 9 Pro XL (Android 17)** con **DJI Mic Mini RX** hanno confermato che Android AudioPolicyManager/AudioFlinger forza entrambi gli `AudioRecord` sul microfono integrato (`ROUTING_CONFLICT`) quando si tenta di aprire due `AudioRecord` simultanei (Path A).
+
+Pertanto è stato attivato **Path B in produzione**:
+- **DJI Mic Mini RX (USB-C)**: cattura isocrona diretta via `UsbManager` + NDK/C++ (`app/src/main/cpp/usb_uac_iso.cpp`, `usbdevfs` URB 48 kHz 2ch 24-bit packed PCM) tramite `UsbUacCaptureSource`, bypassando completamente AudioFlinger.
+- **Microfono integrato Pixel**: `AudioRecord` PCM 16-bit (`CAMCORDER`, `setPreferredDevice(builtinMic)`), libero da qualsiasi conflitto di routing.
+- **Permesso USB**: gestito automaticamente da `MainActivity` via `UsbManager.requestPermission` (`ACTION_USB_PERMISSION`).

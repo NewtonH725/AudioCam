@@ -1,7 +1,12 @@
 package com.audiocam
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.audiocam.audio.UsbUacCaptureSource
 import com.audiocam.ui.AudioCamViewModel
 import com.audiocam.ui.CameraScreen
 import com.audiocam.ui.theme.AudioCamTheme
@@ -31,6 +37,24 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AudioCamViewModel by viewModels()
     private var hasPermissions by mutableStateOf(false)
+    private var usbReceiverRegistered = false
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                UsbUacCaptureSource.ACTION_USB_PERMISSION -> {
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted) {
+                        viewModel.onUsbPermissionGranted()
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    viewModel.onUsbDeviceChanged()
+                }
+            }
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -47,9 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hasPermissions = checkRequiredPermissions()
-        if (hasPermissions) {
-            viewModel.onPermissionsGranted()
-        } else {
+        if (!hasPermissions) {
             requestRequiredPermissions()
         }
 
@@ -81,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        registerUsbReceiver()
         if (checkRequiredPermissions()) {
             hasPermissions = true
             viewModel.onAppForeground()
@@ -89,7 +112,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        unregisterUsbReceiver()
         viewModel.onAppBackground()
+    }
+
+    private fun registerUsbReceiver() {
+        if (usbReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(UsbUacCaptureSource.ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        usbReceiverRegistered = true
+    }
+
+    private fun unregisterUsbReceiver() {
+        if (!usbReceiverRegistered) return
+        try {
+            unregisterReceiver(usbReceiver)
+        } catch (_: Throwable) {
+        }
+        usbReceiverRegistered = false
     }
 
     private fun checkRequiredPermissions(): Boolean {
