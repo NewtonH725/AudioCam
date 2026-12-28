@@ -45,7 +45,7 @@ data class WhiteBalanceConfig(
 data class CameraConfig(
     val useFrontCamera: Boolean = false,
     val resolution: VideoResolution = VideoResolution.UHD_4K,
-    val frameRate: FrameRate = FrameRate.FPS_30,
+    val frameRate: FrameRate = FrameRate.FPS_60,
     val dynamicRange: DynamicRangeMode = DynamicRangeMode.HDR_HLG10,
     val stabilization: StabilizationMode = StabilizationMode.PREVIEW_EIS_OIS,
     val zoomRatio: Float = 1.0f,

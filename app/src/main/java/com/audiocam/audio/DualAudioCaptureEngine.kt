@@ -12,13 +12,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Motore di cattura audio dual-stream:
  * - Stream 1: DJI Mic Mini RX (USB-C)
  * - Stream 2: Microfoni integrati Pixel 9 Pro XL
- * Esegue il mix stereo 48 kHz in tempo reale con compensazione drift via AudioRingBuffer.
+ * Cattura in PCM 16-bit (massima compatibilita USB Audio Class / HAL Android)
+ * ed esegue il mix stereo 48 kHz in tempo reale con compensazione drift via AudioRingBuffer.
  */
 class DualAudioCaptureEngine(
     private val deviceMonitor: AudioDeviceMonitor,
@@ -52,6 +54,9 @@ class DualAudioCaptureEngine(
     private var djiRing: AudioRingBuffer? = null
     private var ambientRing: AudioRingBuffer? = null
 
+    private val djiReadFrames = AtomicLong(0L)
+    private val ambientReadFrames = AtomicLong(0L)
+
     @Volatile
     private var pcmSink: ((ByteArray, Int, Long) -> Unit)? = null
 
@@ -77,7 +82,10 @@ class DualAudioCaptureEngine(
             return
         }
 
-        val djiTuple = usbDevice?.let { createAudioRecord(MediaRecorder.AudioSource.MIC, it) }
+        val djiTuple = usbDevice?.let {
+            createAudioRecord(MediaRecorder.AudioSource.UNPROCESSED, it)
+                ?: createAudioRecord(MediaRecorder.AudioSource.MIC, it)
+        }
         val ambTuple = builtinDevice?.let {
             createAudioRecord(MediaRecorder.AudioSource.CAMCORDER, it)
                 ?: createAudioRecord(MediaRecorder.AudioSource.MIC, it)
@@ -96,16 +104,18 @@ class DualAudioCaptureEngine(
         val ringSamplesPerCh = (SAMPLE_RATE * RING_CAPACITY_MS) / 1000
         djiRing = AudioRingBuffer(ringSamplesPerCh * djiChannels)
         ambientRing = AudioRingBuffer(ringSamplesPerCh * ambientChannels)
+        djiReadFrames.set(0L)
+        ambientReadFrames.set(0L)
 
         running.set(true)
 
         djiRecord?.let { rec ->
             rec.startRecording()
-            djiThread = Thread({ captureLoop(rec, djiChannels, djiRing!!) }, "AudioCam-DJI").apply { start() }
+            djiThread = Thread({ captureLoop(rec, djiChannels, djiRing!!, djiReadFrames) }, "AudioCam-DJI").apply { start() }
         }
         ambientRecord?.let { rec ->
             rec.startRecording()
-            ambientThread = Thread({ captureLoop(rec, ambientChannels, ambientRing!!) }, "AudioCam-Ambient").apply { start() }
+            ambientThread = Thread({ captureLoop(rec, ambientChannels, ambientRing!!, ambientReadFrames) }, "AudioCam-Ambient").apply { start() }
         }
 
         mixerThread = Thread({ mixerLoop() }, "AudioCam-Mixer").apply { start() }
@@ -115,7 +125,6 @@ class DualAudioCaptureEngine(
     fun stop() {
         if (!running.getAndSet(false)) return
 
-        // Ferma prima gli AudioRecord per sbloccare eventuali READ_BLOCKING in corso
         stopRecordOnly(djiRecord)
         stopRecordOnly(ambientRecord)
 
@@ -153,14 +162,14 @@ class DualAudioCaptureEngine(
         }
 
         for ((channelMask, chCount) in channelCandidates) {
-            val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask, AudioFormat.ENCODING_PCM_FLOAT)
+            val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelMask, AudioFormat.ENCODING_PCM_16BIT)
             if (minBuf <= 0) continue
-            val bufBytes = maxOf(minBuf * 2, FRAME_SAMPLES * chCount * 4 * 4)
+            val bufBytes = maxOf(minBuf * 2, FRAME_SAMPLES * chCount * 2 * 4)
             try {
                 val format = AudioFormat.Builder()
                     .setSampleRate(SAMPLE_RATE)
                     .setChannelMask(channelMask)
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build()
                 val record = AudioRecord.Builder()
                     .setAudioSource(source)
@@ -169,7 +178,7 @@ class DualAudioCaptureEngine(
                     .build()
                 if (record.state == AudioRecord.STATE_INITIALIZED) {
                     val routed = record.setPreferredDevice(preferred)
-                    Log.i(TAG, "AudioRecord init source=$source ch=$chCount pref=${preferred.productName} ok=$routed")
+                    Log.i(TAG, "AudioRecord init source=$source ch=$chCount fmt=PCM16 pref=${preferred.productName} ok=$routed")
                     return record to chCount
                 }
                 record.release()
@@ -180,13 +189,23 @@ class DualAudioCaptureEngine(
         return null
     }
 
-    private fun captureLoop(record: AudioRecord, channels: Int, ring: AudioRingBuffer) {
+    private fun captureLoop(
+        record: AudioRecord,
+        channels: Int,
+        ring: AudioRingBuffer,
+        readCounter: AtomicLong
+    ) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-        val readBuf = FloatArray(FRAME_SAMPLES * channels)
+        val shortBuf = ShortArray(FRAME_SAMPLES * channels)
+        val floatBuf = FloatArray(FRAME_SAMPLES * channels)
         while (running.get()) {
-            val read = record.read(readBuf, 0, readBuf.size, AudioRecord.READ_BLOCKING)
+            val read = record.read(shortBuf, 0, shortBuf.size, AudioRecord.READ_BLOCKING)
             if (read > 0) {
-                ring.write(readBuf, 0, read)
+                for (i in 0 until read) {
+                    floatBuf[i] = shortBuf[i] / 32768f
+                }
+                ring.write(floatBuf, 0, read)
+                readCounter.addAndGet((read / channels).toLong())
             } else if (read < 0) {
                 if (!running.get()) break
                 Log.w(TAG, "AudioRecord read error=$read")
@@ -238,6 +257,15 @@ class DualAudioCaptureEngine(
             tickCount++
             if (tickCount % 15 == 1) {
                 publishDiagnostics()
+            }
+            if (tickCount % 100 == 1) {
+                val d = _diagnostics.value
+                Log.i(
+                    TAG,
+                    "levels djiPeak=${"%.1f".format(levels.djiPeakDb)}dB ambPeak=${"%.1f".format(levels.ambientPeakDb)}dB " +
+                        "reads=(${djiReadFrames.get()},${ambientReadFrames.get()}) status=${d.routingStatus} " +
+                        "routed=(${d.djiRoutedDeviceName}:${d.djiRoutedDeviceId},${d.ambientRoutedDeviceName}:${d.ambientRoutedDeviceId})"
+                )
             }
 
             nextDeadlineNs += framePeriodNs

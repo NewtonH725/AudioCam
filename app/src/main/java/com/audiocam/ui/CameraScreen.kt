@@ -1,5 +1,6 @@
 package com.audiocam.ui
 
+import android.content.res.Configuration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,12 +102,17 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
     val effectsSpring = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
     val floatSpring = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Viewfinder Camera2 (SurfaceView per supporto HLG10 nativo)
+        // Viewfinder Camera2 16:9 con setFixedSize(1920, 1080) per evitare stretching sul display 20:9
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .aspectRatio(if (isLandscape) 16f / 9f else 9f / 16f),
             factory = { ctx ->
                 SurfaceView(ctx).apply {
+                    holder.setFixedSize(1920, 1080)
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
@@ -134,9 +142,11 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val effectiveFps = if (cameraConfig.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.clickable(enabled = !recording.isRecording) { showSettings = true }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -144,7 +154,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${cameraConfig.resolution.label} · ${cameraConfig.frameRate.fps}fps",
+                            text = "${cameraConfig.resolution.label} · ${effectiveFps}fps",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -159,6 +169,19 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 color = if (isHdr) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
+                        }
+                        if (cameraConfig.stabilization != StabilizationMode.OFF) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = "EIS",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         if (recording.isRecording) {
                             Surface(
@@ -270,9 +293,9 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     ambientGainDb = mixerConfig.ambientGainDb,
                     djiMuted = mixerConfig.djiMuted,
                     ambientMuted = mixerConfig.ambientMuted,
-                    djiRmsDb = audioLevels.djiRmsDb,
-                    ambientRmsDb = audioLevels.ambientRmsDb,
-                    masterRmsDb = audioLevels.masterRmsDb,
+                    djiMeterDb = maxOf(audioLevels.djiRmsDb, audioLevels.djiPeakDb - 3f),
+                    ambientMeterDb = maxOf(audioLevels.ambientRmsDb, audioLevels.ambientPeakDb - 3f),
+                    masterMeterDb = maxOf(audioLevels.masterRmsDb, audioLevels.masterPeakDb - 3f),
                     onDjiGain = { g -> viewModel.updateMixer { it.copy(djiGainDb = g) } },
                     onAmbientGain = { g -> viewModel.updateMixer { it.copy(ambientGainDb = g) } },
                     onToggleDjiMute = { viewModel.updateMixer { it.copy(djiMuted = !it.djiMuted) } },
@@ -478,9 +501,9 @@ private fun ExpressiveAudioMixerCard(
     ambientGainDb: Float,
     djiMuted: Boolean,
     ambientMuted: Boolean,
-    djiRmsDb: Float,
-    ambientRmsDb: Float,
-    masterRmsDb: Float,
+    djiMeterDb: Float,
+    ambientMeterDb: Float,
+    masterMeterDb: Float,
     onDjiGain: (Float) -> Unit,
     onAmbientGain: (Float) -> Unit,
     onToggleDjiMute: () -> Unit,
@@ -495,7 +518,7 @@ private fun ExpressiveAudioMixerCard(
             ChannelControlRow(
                 label = if (djiConnected) "DJI Mic Mini" else "DJI (Offline)",
                 gainDb = djiGainDb,
-                rmsDb = djiRmsDb,
+                rmsDb = djiMeterDb,
                 muted = djiMuted,
                 onGainChange = onDjiGain,
                 onToggleMute = onToggleDjiMute
@@ -503,15 +526,15 @@ private fun ExpressiveAudioMixerCard(
             ChannelControlRow(
                 label = "Pixel Ambient",
                 gainDb = ambientGainDb,
-                rmsDb = ambientRmsDb,
+                rmsDb = ambientMeterDb,
                 muted = ambientMuted,
                 onGainChange = onAmbientGain,
                 onToggleMute = onToggleAmbientMute
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Master Mix", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(82.dp))
-                SegmentedVuMeter(db = masterRmsDb, modifier = Modifier.weight(1f))
-                Text("${masterRmsDb.roundToInt()} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SegmentedVuMeter(db = masterMeterDb, modifier = Modifier.weight(1f))
+                Text("${masterMeterDb.roundToInt()} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

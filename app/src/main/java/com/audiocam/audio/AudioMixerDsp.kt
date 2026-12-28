@@ -98,11 +98,9 @@ object AudioMixerDsp {
                 ambR = 0f
             }
 
-            val djiMono = 0.5f * (djiL + djiR)
-            val ambMono = 0.5f * (ambL + ambR)
-            djiSumSq += (djiMono * djiMono).toDouble()
+            djiSumSq += 0.5 * (djiL * djiL + djiR * djiR)
             djiPeak = max(djiPeak, max(abs(djiL), abs(djiR)))
-            ambSumSq += (ambMono * ambMono).toDouble()
+            ambSumSq += 0.5 * (ambL * ambL + ambR * ambR)
             ambPeak = max(ambPeak, max(abs(ambL), abs(ambR)))
 
             var mixL = djiL + ambL
@@ -115,8 +113,7 @@ object AudioMixerDsp {
                 mixR = mixR.coerceIn(-1f, 1f)
             }
 
-            val masterMono = 0.5f * (mixL + mixR)
-            masterSumSq += (masterMono * masterMono).toDouble()
+            masterSumSq += 0.5 * (mixL * mixL + mixR * mixR)
             masterPeak = max(masterPeak, max(abs(mixL), abs(mixR)))
 
             val sL = (mixL * 32767f).toInt().coerceIn(-32768, 32767)
