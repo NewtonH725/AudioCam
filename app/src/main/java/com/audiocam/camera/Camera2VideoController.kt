@@ -1,0 +1,283 @@
+package com.audiocam.camera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Range
+import android.view.Surface
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executor
+
+/**
+ * Controller Camera2 per Pixel 9 Pro XL:
+ * - Preview + Recording in 4K/1080p @ 30/60fps
+ * - Profilo HDR 10-bit HLG (DynamicRangeProfiles.HLG10) con fallback SDR 8-bit
+ * - Preview Stabilization (EIS + OIS)
+ * - Zoom ratio multi-lente
+ * - Bilanciamento del Bianco Auto / Preset / Custom Kelvin + Tint live.
+ */
+class Camera2VideoController(context: Context) {
+
+    companion object {
+        private const val TAG = "AudioCamCamera2"
+    }
+
+    private val cameraManager = context.getSystemService(CameraManager::class.java)
+    private val cameraThread = HandlerThread("AudioCam-Camera2").apply { start() }
+    private val cameraHandler = Handler(cameraThread.looper)
+    private val cameraExecutor = Executor { command -> cameraHandler.post(command) }
+
+    private val _capabilities = MutableStateFlow(CameraCapabilitiesInfo())
+    val capabilities: StateFlow<CameraCapabilitiesInfo> = _capabilities.asStateFlow()
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private var recordSurface: Surface? = null
+    private var currentConfig: CameraConfig = CameraConfig()
+
+    @SuppressLint("MissingPermission")
+    fun openCamera(
+        previewSurface: Surface,
+        config: CameraConfig,
+        recordSurface: Surface? = null,
+        onReady: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
+        this.previewSurface = previewSurface
+        this.recordSurface = recordSurface
+        this.currentConfig = config
+
+        val cameraId = CameraCapabilities.findCameraId(cameraManager, config.useFrontCamera)
+            ?: run {
+                onError?.invoke("Nessuna fotocamera trovata")
+                return
+            }
+
+        val caps = CameraCapabilities.query(cameraManager, cameraId)
+        _capabilities.value = caps
+
+        closeSessionOnly()
+        if (cameraDevice?.id == cameraId) {
+            createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+            return
+        }
+
+        closeCameraOnly()
+        try {
+            cameraManager.openCamera(
+                cameraId,
+                cameraExecutor,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        cameraDevice = camera
+                        createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        camera.close()
+                        if (cameraDevice == camera) cameraDevice = null
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        camera.close()
+                        if (cameraDevice == camera) cameraDevice = null
+                        onError?.invoke("Errore CameraDevice code=$error")
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            onError?.invoke("Impossibile aprire Camera2: ${t.message}")
+        }
+    }
+
+    fun updateLiveControls(config: CameraConfig) {
+        currentConfig = config
+        val session = captureSession ?: return
+        val device = cameraDevice ?: return
+        try {
+            val builder = buildRepeatingRequest(device, config, _capabilities.value)
+            session.setRepeatingRequest(builder.build(), null, cameraHandler)
+        } catch (t: Throwable) {
+            Log.w(TAG, "updateLiveControls warning: ${t.message}")
+        }
+    }
+
+    fun close() {
+        closeSessionOnly()
+        closeCameraOnly()
+    }
+
+    fun release() {
+        close()
+        cameraThread.quitSafely()
+    }
+
+    private fun createSession(
+        preview: Surface,
+        recorder: Surface?,
+        config: CameraConfig,
+        caps: CameraCapabilitiesInfo,
+        onReady: (() -> Unit)?,
+        onError: ((String) -> Unit)?
+    ) {
+        val device = cameraDevice ?: return
+        val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
+        val profile = if (useHlg10) DynamicRangeProfiles.HLG10 else DynamicRangeProfiles.STANDARD
+
+        val outputs = mutableListOf<OutputConfiguration>()
+        outputs += OutputConfiguration(preview).apply {
+            if (useHlg10) dynamicRangeProfile = profile
+        }
+        if (recorder != null) {
+            outputs += OutputConfiguration(recorder).apply {
+                if (useHlg10) dynamicRangeProfile = profile
+            }
+        }
+
+        val sessionConfig = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            outputs,
+            cameraExecutor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    try {
+                        val req = buildRepeatingRequest(device, config, caps).build()
+                        session.setRepeatingRequest(req, null, cameraHandler)
+                        onReady?.invoke()
+                    } catch (t: Throwable) {
+                        onError?.invoke("Errore avvio repeating request: ${t.message}")
+                    }
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    onError?.invoke("Configurazione CameraCaptureSession fallita (HDR=$useHlg10)")
+                }
+            }
+        )
+        device.createCaptureSession(sessionConfig)
+    }
+
+    private fun buildRepeatingRequest(
+        device: CameraDevice,
+        config: CameraConfig,
+        caps: CameraCapabilitiesInfo
+    ): CaptureRequest.Builder {
+        val template = if (recordSurface != null) {
+            CameraDevice.TEMPLATE_RECORD
+        } else {
+            CameraDevice.TEMPLATE_PREVIEW
+        }
+        return device.createCaptureRequest(template).apply {
+            previewSurface?.let { addTarget(it) }
+            recordSurface?.let { addTarget(it) }
+
+            // Frame rate target
+            val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps, targetFps))
+
+            // Stabilizzazione Preview EIS + OIS
+            when (config.stabilization) {
+                StabilizationMode.PREVIEW_EIS_OIS -> {
+                    val mode = if (caps.supportsPreviewStabilization) {
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+                    } else {
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    }
+                    set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+                    if (caps.supportsOis) {
+                        set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                    }
+                }
+                StabilizationMode.STANDARD_EIS -> {
+                    set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                }
+                StabilizationMode.OFF -> {
+                    set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    if (caps.supportsOis) {
+                        set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                    }
+                }
+            }
+
+            // Zoom ratio
+            val clampedZoom = config.zoomRatio.coerceIn(caps.minZoom, caps.maxZoom)
+            set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
+
+            // Bilanciamento del Bianco (Auto / Preset / Custom Kelvin)
+            applyWhiteBalance(this, config.whiteBalance)
+        }
+    }
+
+    private fun applyWhiteBalance(builder: CaptureRequest.Builder, wb: WhiteBalanceConfig) {
+        when (wb.mode) {
+            WhiteBalanceMode.AUTO -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.DAYLIGHT -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.CLOUDY -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.INCANDESCENT -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.FLUORESCENT -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.SHADE -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_SHADE)
+                builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
+            }
+            WhiteBalanceMode.CUSTOM_KELVIN -> {
+                builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+                builder.set(
+                    CaptureRequest.COLOR_CORRECTION_MODE,
+                    CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX
+                )
+                builder.set(
+                    CaptureRequest.COLOR_CORRECTION_TRANSFORM,
+                    WhiteBalanceMath.identityColorTransform()
+                )
+                builder.set(
+                    CaptureRequest.COLOR_CORRECTION_GAINS,
+                    WhiteBalanceMath.toRggbChannelVector(wb.kelvin, wb.tint)
+                )
+            }
+        }
+    }
+
+    private fun closeSessionOnly() {
+        try {
+            captureSession?.close()
+        } catch (_: Throwable) {
+        }
+        captureSession = null
+    }
+
+    private fun closeCameraOnly() {
+        try {
+            cameraDevice?.close()
+        } catch (_: Throwable) {
+        }
+        cameraDevice = null
+    }
+}

@@ -1,0 +1,23 @@
+# DOE Intermediates & Secrets
+.tmp/
+.env
+credentials.json
+token.json
+__pycache__/
+*.pyc
+*.pyo
+
+# Android / Gradle
+local.properties
+.gradle/
+build/
+app/build/
+.idea/
+*.iml
+*.hprof
+*.jks
+*.keystore
+captures/
+.cxx/
+*.apk
+!app/build/outputs/apk/debug/app-debug.apk
