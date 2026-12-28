@@ -58,6 +58,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -231,138 +232,123 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val effectiveFps = if (cameraConfig.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.clickable(enabled = !recording.isRecording) { showSettings = true }
+                val isHdr = cameraConfig.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
+                val isLandscapeClip = when (cameraConfig.orientationLock) {
+                    OrientationLock.LANDSCAPE -> true
+                    OrientationLock.PORTRAIT -> false
+                    OrientationLock.AUTO -> deviceOrientation == 90 || deviceOrientation == 270
+                }
+                val stabLabel = when (cameraConfig.stabilization) {
+                    StabilizationMode.ACTION_GYRO_GPU -> if (cameraConfig.horizonLock) "GYRO·HL" else "GYRO"
+                    StabilizationMode.OFF -> null
+                    else -> "EIS"
+                }
+
+                // Info video pulite sullo sfondo nero (stile Android Camera, senza pillole)
+                Row(
+                    modifier = Modifier
+                        .clickable(enabled = !recording.isRecording) { showSettings = true }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Text(
+                        text = "${cameraConfig.resolution.label} ${effectiveFps}fps",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = if (isHdr) "HLG10" else "SDR8",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isHdr) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f)
+                    )
+                    if (stabLabel != null) {
                         Text(
-                            text = "${cameraConfig.resolution.label}·${effectiveFps}fps",
+                            text = stabLabel,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val isHdr = cameraConfig.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
-                        CompactBadge(
-                            text = if (isHdr) "HLG10" else "SDR8",
-                            bg = if (isHdr) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            fg = if (isHdr) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (cameraConfig.stabilization != StabilizationMode.OFF) {
-                            val stabLabel = when (cameraConfig.stabilization) {
-                                StabilizationMode.ACTION_GYRO_GPU -> if (cameraConfig.horizonLock) "GYRO·HL" else "GYRO"
-                                else -> "EIS"
+                            fontWeight = FontWeight.Medium,
+                            color = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                Color.White.copy(alpha = 0.72f)
                             }
-                            CompactBadge(
-                                text = stabLabel,
-                                bg = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                fg = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                        val isLandscapeClip = when (cameraConfig.orientationLock) {
-                            OrientationLock.LANDSCAPE -> true
-                            OrientationLock.PORTRAIT -> false
-                            OrientationLock.AUTO -> deviceOrientation == 90 || deviceOrientation == 270
-                        }
-                        CompactBadge(
-                            text = if (isLandscapeClip) "16:9" else "9:16",
-                            bg = MaterialTheme.colorScheme.surfaceVariant,
-                            fg = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (recording.isRecording) {
-                            CompactBadge(
-                                text = "● ${formatDuration(recording.durationMs)}",
-                                bg = MaterialTheme.colorScheme.error,
-                                fg = MaterialTheme.colorScheme.onError
-                            )
-                        }
+                    }
+                    Text(
+                        text = if (isLandscapeClip) "16:9" else "9:16",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
+                    if (recording.isRecording) {
+                        Text(
+                            text = "● ${formatDuration(recording.durationMs)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Icone in alto a destra senza sfondo circolare (stile Android Camera)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (caps.supportsFlash && !cameraConfig.useFrontCamera) {
-                        FilledTonalIconButton(
+                        IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleTorch()
                             },
-                            modifier = Modifier.size(32.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (cameraConfig.torchEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-                                },
-                                contentColor = if (cameraConfig.torchEnabled) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = if (cameraConfig.torchEnabled) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
                                 contentDescription = "Torcia",
-                                modifier = Modifier.size(16.dp)
+                                tint = if (cameraConfig.torchEnabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.toggleGrid()
                         },
-                        modifier = Modifier.size(32.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (cameraConfig.showGrid) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-                            },
-                            contentColor = if (cameraConfig.showGrid) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
                             imageVector = if (cameraConfig.showGrid) Icons.Rounded.GridOn else Icons.Rounded.GridOff,
                             contentDescription = "Griglia dei terzi",
-                            modifier = Modifier.size(16.dp)
+                            tint = if (cameraConfig.showGrid) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = { showDiag = true },
-                        modifier = Modifier.size(32.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-                        )
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Rounded.Info, contentDescription = "Diagnostica", modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.Info,
+                            contentDescription = "Diagnostica",
+                            tint = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = { if (!recording.isRecording) showSettings = true },
                         enabled = !recording.isRecording,
-                        modifier = Modifier.size(32.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
-                        )
+                        modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Impostazioni", modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = "Impostazioni",
+                            tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -534,93 +520,98 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 }
             }
 
-            // Floating Dock inferiore compatto
+            // Floating Dock inferiore compatto con tasto otturatore centrato esattamente
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    // Anteprima primo frame ultima clip (apre la Galleria / player video)
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            .border(
-                                width = 1.5.dp,
-                                color = if (recording.lastSavedUri != null) {
-                                    Color.White.copy(alpha = 0.72f)
-                                } else {
-                                    Color.White.copy(alpha = 0.25f)
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .clickable(enabled = !recording.isRecording && recording.lastSavedUri != null) {
-                                val uri = recording.lastSavedUri ?: return@clickable
-                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "video/mp4")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                try {
-                                    context.startActivity(viewIntent)
-                                } catch (_: Throwable) {
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                    // Controlli sinistra: Anteprima ultima clip + Mixer + WB
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val bmp = lastClipThumbnail
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Apri ultima clip",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        // Anteprima primo frame ultima clip (apre la Galleria / player video)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                .border(
+                                    width = 1.5.dp,
+                                    color = if (recording.lastSavedUri != null) {
+                                        Color.White.copy(alpha = 0.72f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.25f)
+                                    },
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable(enabled = !recording.isRecording && recording.lastSavedUri != null) {
+                                    val uri = recording.lastSavedUri ?: return@clickable
+                                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, "video/mp4")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    try {
+                                        context.startActivity(viewIntent)
+                                    } catch (_: Throwable) {
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = lastClipThumbnail
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Apri ultima clip",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = "Nessuna clip",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = { showMixer = !showMixer },
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (showMixer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = if (showMixer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                             )
-                        } else {
-                            Icon(
-                                Icons.Rounded.PlayArrow,
-                                contentDescription = "Nessuna clip",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.size(16.dp)
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Mixer Audio", modifier = Modifier.size(17.dp))
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = { showWb = !showWb },
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (showWb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = if (showWb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                        ) {
+                            Text(
+                                text = "WB",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.5).sp
                             )
                         }
                     }
 
-                    FilledTonalIconButton(
-                        onClick = { showMixer = !showMixer },
-                        modifier = Modifier.size(38.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (showMixer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = if (showMixer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        )
-                    ) {
-                        Icon(Icons.Rounded.GraphicEq, contentDescription = "Mixer Audio", modifier = Modifier.size(18.dp))
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { showWb = !showWb },
-                        modifier = Modifier.size(38.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (showWb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = if (showWb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        )
-                    ) {
-                        Text(
-                            text = "WB",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.5).sp
-                        )
-                    }
-
-                    // Shutter Button Expressive ridotto (~25%)
+                    // Shutter Button rosso centrato esattamente al centro della barra
                     val innerSize by animateDpAsState(
                         targetValue = if (recording.isRecording) 22.dp else 42.dp,
                         animationSpec = spatialSpring,
@@ -638,6 +629,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     )
                     Box(
                         modifier = Modifier
+                            .align(Alignment.Center)
                             .size((54 * scaleHint).dp)
                             .clip(CircleShape)
                             .border(2.5.dp, Color.White, CircleShape)
@@ -655,55 +647,61 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     }
 
-                    // Tasto diretto orientamento Portrait / Landscape / Auto sulla console
-                    Surface(
-                        color = if (cameraConfig.orientationLock == OrientationLock.AUTO) {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.cycleOrientationLock()
-                            }
+                    // Controlli destra: Orientamento + Switch Camera
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        Surface(
+                            color = if (cameraConfig.orientationLock == OrientationLock.AUTO) {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.cycleOrientationLock()
+                                }
                         ) {
-                            Icon(
-                                Icons.Rounded.ScreenRotation,
-                                contentDescription = "Orientamento Video",
-                                modifier = Modifier.size(14.dp),
-                                tint = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = when (cameraConfig.orientationLock) {
-                                    OrientationLock.AUTO -> "Auto"
-                                    OrientationLock.PORTRAIT -> "9:16"
-                                    OrientationLock.LANDSCAPE -> "16:9"
-                                },
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ScreenRotation,
+                                    contentDescription = "Orientamento Video",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = when (cameraConfig.orientationLock) {
+                                        OrientationLock.AUTO -> "Auto"
+                                        OrientationLock.PORTRAIT -> "9:16"
+                                        OrientationLock.LANDSCAPE -> "16:9"
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
-                    }
 
-                    FilledTonalIconButton(
-                        onClick = { if (!recording.isRecording) viewModel.toggleCameraFacing() },
-                        enabled = !recording.isRecording,
-                        modifier = Modifier.size(38.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
-                    ) {
-                        Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambia Camera", modifier = Modifier.size(18.dp))
+                        FilledTonalIconButton(
+                            onClick = { if (!recording.isRecording) viewModel.toggleCameraFacing() },
+                            enabled = !recording.isRecording,
+                            modifier = Modifier.size(36.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambia Camera", modifier = Modifier.size(17.dp))
+                        }
                     }
                 }
             }
