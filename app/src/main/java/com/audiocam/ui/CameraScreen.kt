@@ -331,17 +331,6 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     }
                     IconButton(
-                        onClick = { showDiag = true },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Info,
-                            contentDescription = "Diagnostica",
-                            tint = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(
                         onClick = { if (!recording.isRecording) showSettings = true },
                         enabled = !recording.isRecording,
                         modifier = Modifier.size(32.dp)
