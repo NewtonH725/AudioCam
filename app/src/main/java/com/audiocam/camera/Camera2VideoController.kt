@@ -144,42 +144,51 @@ class Camera2VideoController(context: Context) {
         onError: ((String) -> Unit)?
     ) {
         val device = cameraDevice ?: return
+        if (!preview.isValid || (recorder != null && !recorder.isValid)) {
+            Log.w(TAG, "createSession annullato: surface non valida")
+            return
+        }
         val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
         val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && targetFps <= 30
         val profile = if (useHlg10) DynamicRangeProfiles.HLG10 else DynamicRangeProfiles.STANDARD
 
-        val outputs = mutableListOf<OutputConfiguration>()
-        outputs += OutputConfiguration(preview).apply {
-            if (useHlg10) dynamicRangeProfile = profile
-        }
-        if (recorder != null) {
-            outputs += OutputConfiguration(recorder).apply {
+        try {
+            val outputs = mutableListOf<OutputConfiguration>()
+            outputs += OutputConfiguration(preview).apply {
                 if (useHlg10) dynamicRangeProfile = profile
             }
-        }
-
-        val sessionConfig = SessionConfiguration(
-            SessionConfiguration.SESSION_REGULAR,
-            outputs,
-            cameraExecutor,
-            object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    captureSession = session
-                    try {
-                        val req = buildRepeatingRequest(device, config, caps).build()
-                        session.setRepeatingRequest(req, null, cameraHandler)
-                        onReady?.invoke()
-                    } catch (t: Throwable) {
-                        onError?.invoke("Errore avvio repeating request: ${t.message}")
-                    }
-                }
-
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    onError?.invoke("Configurazione CameraCaptureSession fallita (HDR=$useHlg10)")
+            if (recorder != null) {
+                outputs += OutputConfiguration(recorder).apply {
+                    if (useHlg10) dynamicRangeProfile = profile
                 }
             }
-        )
-        device.createCaptureSession(sessionConfig)
+
+            val sessionConfig = SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR,
+                outputs,
+                cameraExecutor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        captureSession = session
+                        try {
+                            val req = buildRepeatingRequest(device, config, caps).build()
+                            session.setRepeatingRequest(req, null, cameraHandler)
+                            onReady?.invoke()
+                        } catch (t: Throwable) {
+                            onError?.invoke("Errore avvio repeating request: ${t.message}")
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        onError?.invoke("Configurazione CameraCaptureSession fallita (HDR=$useHlg10)")
+                    }
+                }
+            )
+            device.createCaptureSession(sessionConfig)
+        } catch (t: Throwable) {
+            Log.w(TAG, "createSession exception: ${t.message}")
+            onError?.invoke("Errore sessione Camera2: ${t.message}")
+        }
     }
 
     private fun buildRepeatingRequest(

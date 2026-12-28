@@ -125,10 +125,10 @@ class DualAudioCaptureEngine(
             }
         }
 
-        // Microfono integrato Pixel via AudioRecord (sempre indipendente quando Path B gestisce l'USB)
+        // Microfono integrato Pixel via AudioRecord (MIC ha latenza inferiore rispetto a CAMCORDER)
         val ambTuple = builtinDevice?.let {
-            createAudioRecord(MediaRecorder.AudioSource.CAMCORDER, it)
-                ?: createAudioRecord(MediaRecorder.AudioSource.MIC, it)
+            createAudioRecord(MediaRecorder.AudioSource.MIC, it)
+                ?: createAudioRecord(MediaRecorder.AudioSource.CAMCORDER, it)
         }
         ambientRecord = ambTuple?.first
         ambientChannels = ambTuple?.second ?: 1
@@ -270,8 +270,14 @@ class DualAudioCaptureEngine(
     private fun mixerLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val djiFrame = FloatArray(FRAME_SAMPLES * djiChannels)
+        val djiDelayed = FloatArray(FRAME_SAMPLES * djiChannels)
         val ambFrame = FloatArray(FRAME_SAMPLES * ambientChannels)
         val outPcm16 = ByteArray(FRAME_SAMPLES * 4) // Stereo 16-bit
+        val duckingState = AudioMixerDsp.DuckingState()
+
+        val maxDelaySamples = (SAMPLE_RATE * 350 / 1000) * djiChannels
+        val delayRing = FloatArray(maxDelaySamples)
+        var delayWriteIdx = 0
 
         var tickCount = 0
         val framePeriodNs = 20_000_000L // 20 ms
@@ -280,9 +286,18 @@ class DualAudioCaptureEngine(
         while (running.get()) {
             val djiActive = djiUsingUsbUac || djiRecord != null
             val ambActive = ambientRecord != null
+            val cfg = mixerConfig.get()
 
             if (djiActive) {
-                djiRing?.read(djiFrame, 0, FRAME_SAMPLES * djiChannels)
+                val count = FRAME_SAMPLES * djiChannels
+                djiRing?.read(djiFrame, 0, count)
+                val delaySamples = ((cfg.djiDelayMs.coerceIn(0, 300) * SAMPLE_RATE) / 1000) * djiChannels
+                for (i in 0 until count) {
+                    delayRing[delayWriteIdx] = djiFrame[i]
+                    val readIdx = (delayWriteIdx - delaySamples + maxDelaySamples) % maxDelaySamples
+                    djiDelayed[i] = if (delaySamples == 0) djiFrame[i] else delayRing[readIdx]
+                    delayWriteIdx = (delayWriteIdx + 1) % maxDelaySamples
+                }
             }
             if (ambActive) {
                 ambientRing?.read(ambFrame, 0, FRAME_SAMPLES * ambientChannels)
@@ -291,14 +306,15 @@ class DualAudioCaptureEngine(
             val timestampNs = SystemClock.elapsedRealtimeNanos()
             val levels = AudioMixerDsp.mixFrame(
                 frames = FRAME_SAMPLES,
-                djiBuf = djiFrame,
+                djiBuf = djiDelayed,
                 djiChannels = djiChannels,
                 djiActive = djiActive,
                 ambientBuf = ambFrame,
                 ambientChannels = ambientChannels,
                 ambientActive = ambActive,
-                config = mixerConfig.get(),
-                outStereoPcm16 = outPcm16
+                config = cfg,
+                outStereoPcm16 = outPcm16,
+                duckingState = duckingState
             )
             _levels.value = levels
             pcmSink?.invoke(outPcm16, outPcm16.size, timestampNs)

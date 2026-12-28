@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
 import android.os.Bundle
+import android.view.OrientationEventListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private val viewModel: AudioCamViewModel by viewModels()
     private var hasPermissions by mutableStateOf(false)
     private var usbReceiverRegistered = false
+    private var orientationListener: OrientationEventListener? = null
+    private var lastSnappedOrientation = 0
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -70,6 +73,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        orientationListener = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val snapped = when {
+                    orientation >= 330 || orientation < 30 -> 0
+                    orientation in 60..120 -> 90
+                    orientation in 150..210 -> 180
+                    orientation in 240..300 -> 270
+                    else -> return
+                }
+                if (snapped != lastSnappedOrientation) {
+                    lastSnappedOrientation = snapped
+                    viewModel.onDeviceOrientationChanged(snapped)
+                }
+            }
+        }
         hasPermissions = checkRequiredPermissions()
         if (!hasPermissions) {
             requestRequiredPermissions()
@@ -104,6 +123,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         registerUsbReceiver()
+        orientationListener?.enable()
         if (checkRequiredPermissions()) {
             hasPermissions = true
             viewModel.onAppForeground()
@@ -112,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        orientationListener?.disable()
         unregisterUsbReceiver()
         viewModel.onAppBackground()
     }

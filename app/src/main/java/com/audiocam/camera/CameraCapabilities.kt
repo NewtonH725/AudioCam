@@ -58,9 +58,11 @@ object CameraCapabilities {
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
         return CameraCapabilitiesInfo(
             cameraId = cameraId,
+            sensorOrientation = sensorOrientation,
             supportsHlg10 = supportsHlg10,
             supportsPreviewStabilization = supportsPreviewStab,
             supportsOis = supportsOis,
@@ -101,5 +103,14 @@ object CameraCapabilities {
                 .minByOrNull { it.second }
             ?: supportedRanges.maxByOrNull { it.second }
             ?: (targetFps to targetFps)
+    }
+
+    fun computeOrientationHint(sensorOrientation: Int, deviceDegrees: Int, isFront: Boolean): Int {
+        val normalized = ((deviceDegrees % 360) + 360) % 360
+        return if (isFront) {
+            (sensorOrientation - normalized + 360) % 360
+        } else {
+            (sensorOrientation + normalized) % 360
+        }
     }
 }

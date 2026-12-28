@@ -75,6 +75,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.audiocam.audio.AudioRoutingStatus
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
+import com.audiocam.camera.OrientationLock
 import com.audiocam.camera.StabilizationMode
 import com.audiocam.camera.VideoResolution
 import com.audiocam.camera.WhiteBalanceMath
@@ -92,6 +93,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
     val audioDiag by viewModel.audioDiagnostics.collectAsState()
     val mixerConfig by viewModel.mixerConfig.collectAsState()
     val recording by viewModel.recordingState.collectAsState()
+    val deviceOrientation by viewModel.deviceOrientationDegrees.collectAsState()
 
     var showMixer by remember { mutableStateOf(true) }
     var showWb by remember { mutableStateOf(false) }
@@ -182,6 +184,22 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
+                        }
+                        val isLandscapeClip = when (cameraConfig.orientationLock) {
+                            OrientationLock.LANDSCAPE -> true
+                            OrientationLock.PORTRAIT -> false
+                            OrientationLock.AUTO -> deviceOrientation == 90 || deviceOrientation == 270
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = if (isLandscapeClip) "16:9" else "9:16",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                         if (recording.isRecording) {
                             Surface(
@@ -293,13 +311,17 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     ambientGainDb = mixerConfig.ambientGainDb,
                     djiMuted = mixerConfig.djiMuted,
                     ambientMuted = mixerConfig.ambientMuted,
+                    antiEchoDucking = mixerConfig.antiEchoDucking,
+                    djiDelayMs = mixerConfig.djiDelayMs,
                     djiMeterDb = maxOf(audioLevels.djiRmsDb, audioLevels.djiPeakDb - 3f),
                     ambientMeterDb = maxOf(audioLevels.ambientRmsDb, audioLevels.ambientPeakDb - 3f),
                     masterMeterDb = maxOf(audioLevels.masterRmsDb, audioLevels.masterPeakDb - 3f),
                     onDjiGain = { g -> viewModel.updateMixer { it.copy(djiGainDb = g) } },
                     onAmbientGain = { g -> viewModel.updateMixer { it.copy(ambientGainDb = g) } },
                     onToggleDjiMute = { viewModel.updateMixer { it.copy(djiMuted = !it.djiMuted) } },
-                    onToggleAmbientMute = { viewModel.updateMixer { it.copy(ambientMuted = !it.ambientMuted) } }
+                    onToggleAmbientMute = { viewModel.updateMixer { it.copy(ambientMuted = !it.ambientMuted) } },
+                    onToggleAntiEcho = { viewModel.updateMixer { it.copy(antiEchoDucking = !it.antiEchoDucking) } },
+                    onDjiDelayChange = { ms -> viewModel.updateMixer { it.copy(djiDelayMs = ms) } }
                 )
             }
 
@@ -442,12 +464,14 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 frameRate = cameraConfig.frameRate,
                 dynamicRange = cameraConfig.dynamicRange,
                 stabilization = cameraConfig.stabilization,
+                orientationLock = cameraConfig.orientationLock,
                 supportsHlg10 = caps.supportsHlg10,
                 supports60Fps = caps.supports60Fps,
                 onResolution = viewModel::setResolution,
                 onFrameRate = viewModel::setFrameRate,
                 onDynamicRange = viewModel::setDynamicRange,
                 onStabilization = viewModel::setStabilization,
+                onOrientationLock = viewModel::setOrientationLock,
                 onDone = { showSettings = false }
             )
         }
@@ -501,13 +525,17 @@ private fun ExpressiveAudioMixerCard(
     ambientGainDb: Float,
     djiMuted: Boolean,
     ambientMuted: Boolean,
+    antiEchoDucking: Boolean,
+    djiDelayMs: Int,
     djiMeterDb: Float,
     ambientMeterDb: Float,
     masterMeterDb: Float,
     onDjiGain: (Float) -> Unit,
     onAmbientGain: (Float) -> Unit,
     onToggleDjiMute: () -> Unit,
-    onToggleAmbientMute: () -> Unit
+    onToggleAmbientMute: () -> Unit,
+    onToggleAntiEcho: () -> Unit,
+    onDjiDelayChange: (Int) -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
@@ -535,6 +563,24 @@ private fun ExpressiveAudioMixerCard(
                 Text("Master Mix", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(82.dp))
                 SegmentedVuMeter(db = masterMeterDb, modifier = Modifier.weight(1f))
                 Text("${masterMeterDb.roundToInt()} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = antiEchoDucking,
+                    onClick = onToggleAntiEcho,
+                    label = { Text("Anti-Eco", style = MaterialTheme.typography.labelMedium) }
+                )
+                Text("Sync ${djiDelayMs}ms", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(
+                    value = djiDelayMs.toFloat(),
+                    onValueChange = { onDjiDelayChange(it.roundToInt()) },
+                    valueRange = 0f..300f,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
@@ -689,12 +735,14 @@ private fun SettingsSheetContent(
     frameRate: FrameRate,
     dynamicRange: DynamicRangeMode,
     stabilization: StabilizationMode,
+    orientationLock: OrientationLock,
     supportsHlg10: Boolean,
     supports60Fps: Boolean,
     onResolution: (VideoResolution) -> Unit,
     onFrameRate: (FrameRate) -> Unit,
     onDynamicRange: (DynamicRangeMode) -> Unit,
     onStabilization: (StabilizationMode) -> Unit,
+    onOrientationLock: (OrientationLock) -> Unit,
     onDone: () -> Unit
 ) {
     Column(
@@ -758,6 +806,17 @@ private fun SettingsSheetContent(
                     selected = stabilization == stab,
                     onClick = { onStabilization(stab) },
                     label = { Text(stab.label, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        Text("Orientamento Video", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OrientationLock.entries.forEach { lock ->
+                FilterChip(
+                    selected = orientationLock == lock,
+                    onClick = { onOrientationLock(lock) },
+                    label = { Text(lock.label, fontSize = 12.sp) }
                 )
             }
         }

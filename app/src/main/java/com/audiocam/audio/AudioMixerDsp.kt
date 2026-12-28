@@ -14,6 +14,10 @@ object AudioMixerDsp {
     private const val MIN_DB = -60f
     private const val LIMITER_THRESHOLD = 0.89125f // -1.0 dBFS
     private const val HARD_CEILING = 0.98855f      // -0.1 dBFS
+    private const val DUCK_THRESHOLD = 0.02f       // -34 dBFS
+    private const val DUCK_FLOOR_GAIN = 0.16f      // -16 dB attenuazione ambientale durante parlato DJI
+
+    class DuckingState(var currentGain: Float = 1.0f)
 
     fun dbToLinear(db: Float): Float {
         if (db <= MIN_DB) return 0f
@@ -55,10 +59,28 @@ object AudioMixerDsp {
         ambientChannels: Int,
         ambientActive: Boolean,
         config: AudioMixerConfig,
-        outStereoPcm16: ByteArray
+        outStereoPcm16: ByteArray,
+        duckingState: DuckingState? = null
     ): AudioLevels {
         val djiGain = if (djiActive && !config.djiMuted) dbToLinear(config.djiGainDb) else 0f
-        val ambientGain = if (ambientActive && !config.ambientMuted) dbToLinear(config.ambientGainDb) else 0f
+        val baseAmbientGain = if (ambientActive && !config.ambientMuted) dbToLinear(config.ambientGainDb) else 0f
+
+        val duckFactor = if (duckingState != null && config.antiEchoDucking && djiActive && !config.djiMuted) {
+            var djiRawPeak = 0f
+            val totalSamples = frames * djiChannels
+            for (k in 0 until totalSamples) {
+                val a = abs(djiBuf[k] * djiGain)
+                if (a > djiRawPeak) djiRawPeak = a
+            }
+            val target = if (djiRawPeak >= DUCK_THRESHOLD) DUCK_FLOOR_GAIN else 1.0f
+            val coeff = if (target < duckingState.currentGain) 0.45f else 0.06f
+            duckingState.currentGain += (target - duckingState.currentGain) * coeff
+            duckingState.currentGain
+        } else {
+            duckingState?.let { it.currentGain = 1.0f }
+            1.0f
+        }
+        val ambientGain = baseAmbientGain * duckFactor
 
         var djiSumSq = 0.0
         var djiPeak = 0f

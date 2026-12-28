@@ -42,18 +42,26 @@ data class WhiteBalanceConfig(
     val tint: Int = 0 // -50 (verde) .. +50 (magenta)
 )
 
+enum class OrientationLock(val label: String) {
+    AUTO("Auto"),
+    PORTRAIT("Verticale"),
+    LANDSCAPE("Orizzontale")
+}
+
 data class CameraConfig(
     val useFrontCamera: Boolean = false,
     val resolution: VideoResolution = VideoResolution.UHD_4K,
     val frameRate: FrameRate = FrameRate.FPS_60,
     val dynamicRange: DynamicRangeMode = DynamicRangeMode.SDR_8BIT,
     val stabilization: StabilizationMode = StabilizationMode.PREVIEW_EIS_OIS,
+    val orientationLock: OrientationLock = OrientationLock.AUTO,
     val zoomRatio: Float = 1.0f,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()
 )
 
 data class CameraCapabilitiesInfo(
     val cameraId: String = "0",
+    val sensorOrientation: Int = 90,
     val supportsHlg10: Boolean = false,
     val supportsPreviewStabilization: Boolean = false,
     val supportsOis: Boolean = false,

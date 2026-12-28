@@ -19,6 +19,7 @@ import com.audiocam.camera.CameraCapabilitiesInfo
 import com.audiocam.camera.CameraConfig
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
+import com.audiocam.camera.OrientationLock
 import com.audiocam.camera.RecordingState
 import com.audiocam.camera.StabilizationMode
 import com.audiocam.camera.VideoResolution
@@ -54,6 +55,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private val _recordingState = MutableStateFlow(RecordingState())
     val recordingState: StateFlow<RecordingState> = _recordingState.asStateFlow()
+
+    private val _deviceOrientationDegrees = MutableStateFlow(0)
+    val deviceOrientationDegrees: StateFlow<Int> = _deviceOrientationDegrees.asStateFlow()
 
     private var previewSurface: Surface? = null
     private var timerJob: Job? = null
@@ -104,6 +108,14 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun onDeviceOrientationChanged(degrees: Int) {
+        _deviceOrientationDegrees.value = degrees
+    }
+
+    fun setOrientationLock(lock: OrientationLock) {
+        _cameraConfig.update { it.copy(orientationLock = lock) }
+    }
+
     fun onPreviewSurfaceAvailable(surface: Surface) {
         previewSurface = surface
         cameraController.openCamera(
@@ -138,13 +150,24 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val size = CameraCapabilities.pickBestSize(caps.supportedSizes, config.resolution)
         val hdr10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
 
+        val effectiveDeviceDegrees = when (config.orientationLock) {
+            OrientationLock.AUTO -> _deviceOrientationDegrees.value
+            OrientationLock.PORTRAIT -> 0
+            OrientationLock.LANDSCAPE -> 270
+        }
+        val orientationHint = CameraCapabilities.computeOrientationHint(
+            sensorOrientation = caps.sensorOrientation,
+            deviceDegrees = effectiveDeviceDegrees,
+            isFront = config.useFrontCamera
+        )
+
         val recorder = AvMediaRecorder(getApplication())
         try {
             val encoderSurface = recorder.prepare(
                 size = size,
                 fps = config.frameRate.fps,
                 hdr10Hlg = hdr10,
-                orientationHintDegrees = if (config.useFrontCamera) 270 else 90
+                orientationHintDegrees = orientationHint
             )
             mediaRecorder = recorder
             _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)

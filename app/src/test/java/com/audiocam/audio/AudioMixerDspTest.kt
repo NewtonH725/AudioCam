@@ -68,4 +68,22 @@ class AudioMixerDspTest {
         assertTrue(limited < 1.0f)
         assertTrue(limited > 0.89f)
     }
+
+    @Test
+    fun antiEchoDucking_attenuatesAmbientWhenDjiSpeaksAndRecoversWhenSilent() {
+        val ducking = AudioMixerDsp.DuckingState()
+        val frames = 4
+        val loudDji = FloatArray(frames) { 0.5f }
+        val quietDji = FloatArray(frames) { 0.0f }
+        val amb = FloatArray(frames * 2) { 0.4f }
+        val out = ByteArray(frames * 4)
+
+        val cfg = AudioMixerConfig(antiEchoDucking = true)
+        AudioMixerDsp.mixFrame(frames, loudDji, 1, true, amb, 2, true, cfg, out, ducking)
+        assertTrue("Ducking gain should drop when DJI speaks", ducking.currentGain < 0.7f)
+
+        val duckedGain = ducking.currentGain
+        AudioMixerDsp.mixFrame(frames, quietDji, 1, true, amb, 2, true, cfg, out, ducking)
+        assertTrue("Ducking gain should recover when DJI is silent", ducking.currentGain > duckedGain)
+    }
 }

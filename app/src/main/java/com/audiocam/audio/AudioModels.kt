@@ -40,7 +40,9 @@ data class AudioMixerConfig(
     val ambientGainDb: Float = -6f,
     val djiMuted: Boolean = false,
     val ambientMuted: Boolean = false,
-    val limiterEnabled: Boolean = true
+    val limiterEnabled: Boolean = true,
+    val antiEchoDucking: Boolean = true,
+    val djiDelayMs: Int = 40
 )
 
 /**
