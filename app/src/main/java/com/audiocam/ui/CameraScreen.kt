@@ -554,30 +554,28 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             }
                         }
 
-                        FilledTonalIconButton(
+                        IconButton(
                             onClick = { showMixer = !showMixer },
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (showMixer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = if (showMixer) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            )
+                            modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Mixer Audio", modifier = Modifier.size(19.dp))
+                            Icon(
+                                Icons.Rounded.GraphicEq,
+                                contentDescription = "Mixer Audio",
+                                tint = if (showMixer) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.90f),
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
-                        FilledTonalIconButton(
+                        IconButton(
                             onClick = { showWb = !showWb },
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (showWb) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = if (showWb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            )
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Text(
                                 text = "WB",
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.5).sp
+                                letterSpacing = (-0.5).sp,
+                                color = if (showWb) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.90f)
                             )
                         }
                     }
@@ -618,60 +616,58 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     }
 
-                    // Controlli destra: Orientamento + Switch Camera
+                    // Controlli destra: Orientamento + Switch Camera (senza sfondo Material)
                     Row(
                         modifier = Modifier.align(Alignment.CenterEnd),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            color = if (cameraConfig.orientationLock == OrientationLock.AUTO) {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            shape = CircleShape,
+                        val orientColor = when {
+                            recording.isRecording -> Color.White.copy(alpha = 0.35f)
+                            cameraConfig.orientationLock != OrientationLock.AUTO -> MaterialTheme.colorScheme.primary
+                            else -> Color.White.copy(alpha = 0.90f)
+                        }
+                        Row(
                             modifier = Modifier
                                 .height(40.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.cycleOrientationLock()
                                 }
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ScreenRotation,
-                                    contentDescription = "Orientamento Video",
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = when (cameraConfig.orientationLock) {
-                                        OrientationLock.AUTO -> "Auto"
-                                        OrientationLock.PORTRAIT -> "9:16"
-                                        OrientationLock.LANDSCAPE -> "16:9"
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (recording.isRecording) Color.Gray else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
+                            Icon(
+                                Icons.Rounded.ScreenRotation,
+                                contentDescription = "Orientamento Video",
+                                modifier = Modifier.size(18.dp),
+                                tint = orientColor
+                            )
+                            Text(
+                                text = when (cameraConfig.orientationLock) {
+                                    OrientationLock.AUTO -> "Auto"
+                                    OrientationLock.PORTRAIT -> "9:16"
+                                    OrientationLock.LANDSCAPE -> "16:9"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = orientColor
+                            )
                         }
 
-                        FilledTonalIconButton(
+                        IconButton(
                             onClick = { if (!recording.isRecording) viewModel.toggleCameraFacing() },
                             enabled = !recording.isRecording,
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                            )
+                            modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambia Camera", modifier = Modifier.size(19.dp))
+                            Icon(
+                                Icons.Rounded.Cameraswitch,
+                                contentDescription = "Cambia Camera",
+                                tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.90f),
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }
