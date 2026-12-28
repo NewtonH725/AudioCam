@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cerchio esterno obiettivo -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.5"
+        android:pathData="M54,24A30,30 0 1,1 53.99,24Z" />
+    <!-- Cerchio interno lente -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.8"
+        android:pathData="M54,33A21,21 0 1,1 53.99,33Z" />
+    <!-- Onda audio centrale -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,51h3v6h-3z M46,46h3v16h-3z M51,42h3v24h-3z M56,47h3v14h-3z M61,50h3v8h-3z M66,52h2v4h-2z" />
+</vector>
