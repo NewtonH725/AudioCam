@@ -372,44 +372,6 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     }
                 }
             }
-
-            // Pillola compatta stato sorgenti audio
-            val routingBg by animateColorAsState(
-                targetValue = when (audioDiag.routingStatus) {
-                    AudioRoutingStatus.DUAL_ACTIVE -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.80f)
-                    AudioRoutingStatus.ROUTING_CONFLICT -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.86f)
-                    AudioRoutingStatus.USB_ONLY, AudioRoutingStatus.AMBIENT_ONLY -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
-                    AudioRoutingStatus.IDLE -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-                },
-                animationSpec = effectsSpring,
-                label = "routingBg"
-            )
-            val routingFg = when (audioDiag.routingStatus) {
-                AudioRoutingStatus.DUAL_ACTIVE -> MaterialTheme.colorScheme.onTertiaryContainer
-                AudioRoutingStatus.ROUTING_CONFLICT -> MaterialTheme.colorScheme.onErrorContainer
-                AudioRoutingStatus.USB_ONLY, AudioRoutingStatus.AMBIENT_ONLY -> MaterialTheme.colorScheme.onSecondaryContainer
-                AudioRoutingStatus.IDLE -> MaterialTheme.colorScheme.onSurface
-            }
-            val djiLabel = audioDevices.usbMic?.productName ?: "DJI: Off"
-
-            Surface(
-                color = routingBg,
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, tint = routingFg, modifier = Modifier.size(12.dp))
-                    Text(
-                        text = "${audioDiag.routingStatus.name} · $djiLabel",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = routingFg
-                    )
-                }
-            }
         }
 
         // Pannelli + Dock inferiore compatti (~25-30% più snelli)
