@@ -32,6 +32,7 @@ class Camera2VideoController(context: Context) {
 
     companion object {
         private const val TAG = "AudioCamCamera2"
+        private val RETRY_DELAYS_MS = longArrayOf(250L, 500L, 800L, 1200L)
     }
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -47,6 +48,8 @@ class Camera2VideoController(context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
     private var recordSurface: Surface? = null
+    private var openGeneration: Long = 0L
+    private var pendingRetryRunnable: Runnable? = null
 
     @SuppressLint("MissingPermission")
     fun openCamera(
@@ -57,8 +60,16 @@ class Camera2VideoController(context: Context) {
         onError: ((String) -> Unit)? = null
     ) {
         cameraHandler.post {
+            cancelPendingRetry()
+            openGeneration += 1L
+            val gen = openGeneration
             this.previewSurface = previewSurface
             this.recordSurface = recordSurface
+
+            if (!previewSurface.isValid || (recordSurface != null && !recordSurface.isValid)) {
+                Log.w(TAG, "openCamera ignorato (gen=$gen): surface non valida")
+                return@post
+            }
 
             val cameraId = CameraCapabilities.findCameraId(cameraManager, config.useFrontCamera)
                 ?: run {
@@ -71,36 +82,104 @@ class Camera2VideoController(context: Context) {
 
             closeSessionOnly()
             if (cameraDevice?.id == cameraId) {
-                createSession(previewSurface, recordSurface, config, caps, onReady, onError)
+                createSession(gen, previewSurface, recordSurface, config, caps, onReady, onError)
                 return@post
             }
 
             closeCameraOnly()
-            try {
-                cameraManager.openCamera(
-                    cameraId,
-                    cameraExecutor,
-                    object : CameraDevice.StateCallback() {
-                        override fun onOpened(camera: CameraDevice) {
-                            cameraDevice = camera
-                            createSession(previewSurface, recordSurface, config, caps, onReady, onError)
-                        }
+            attemptOpenCamera(
+                gen = gen,
+                attempt = 0,
+                cameraId = cameraId,
+                previewSurface = previewSurface,
+                recordSurface = recordSurface,
+                config = config,
+                caps = caps,
+                onReady = onReady,
+                onError = onError
+            )
+        }
+    }
 
-                        override fun onDisconnected(camera: CameraDevice) {
-                            camera.close()
-                            if (cameraDevice == camera) cameraDevice = null
-                        }
+    @SuppressLint("MissingPermission")
+    private fun attemptOpenCamera(
+        gen: Long,
+        attempt: Int,
+        cameraId: String,
+        previewSurface: Surface,
+        recordSurface: Surface?,
+        config: CameraConfig,
+        caps: CameraCapabilitiesInfo,
+        onReady: (() -> Unit)?,
+        onError: ((String) -> Unit)?
+    ) {
+        if (gen != openGeneration) return
+        if (!previewSurface.isValid || (recordSurface != null && !recordSurface.isValid)) {
+            Log.w(TAG, "attemptOpenCamera annullato (gen=$gen): surface non più valida")
+            return
+        }
 
-                        override fun onError(camera: CameraDevice, error: Int) {
+        fun scheduleRetryOrFail(reason: String, transient: Boolean) {
+            if (gen != openGeneration) return
+            if (!previewSurface.isValid) {
+                Log.w(TAG, "Ignoro errore camera su surface ormai abbandonata (gen=$gen): $reason")
+                return
+            }
+            if (transient && attempt < RETRY_DELAYS_MS.size) {
+                val delayMs = RETRY_DELAYS_MS[attempt]
+                Log.w(TAG, "Camera occupata/transitoria ($reason), retry #${attempt + 1} tra ${delayMs}ms (gen=$gen)")
+                cancelPendingRetry()
+                val r = Runnable {
+                    pendingRetryRunnable = null
+                    attemptOpenCamera(gen, attempt + 1, cameraId, previewSurface, recordSurface, config, caps, onReady, onError)
+                }
+                pendingRetryRunnable = r
+                cameraHandler.postDelayed(r, delayMs)
+            } else {
+                Log.e(TAG, "Errore apertura Camera2 definitivo (gen=$gen, attempt=$attempt): $reason")
+                onError?.invoke(reason)
+            }
+        }
+
+        try {
+            cameraManager.openCamera(
+                cameraId,
+                cameraExecutor,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        if (gen != openGeneration) {
                             camera.close()
-                            if (cameraDevice == camera) cameraDevice = null
-                            onError?.invoke("Errore CameraDevice code=$error")
+                            return
+                        }
+                        cameraDevice = camera
+                        createSession(gen, previewSurface, recordSurface, config, caps, onReady, onError)
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        camera.close()
+                        if (cameraDevice == camera) cameraDevice = null
+                        if (gen == openGeneration) {
+                            Log.w(TAG, "CameraDevice disconnesso (gen=$gen)")
                         }
                     }
-                )
-            } catch (t: Throwable) {
-                onError?.invoke("Impossibile aprire Camera2: ${t.message}")
-            }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        camera.close()
+                        if (cameraDevice == camera) cameraDevice = null
+                        val transient = error == ERROR_CAMERA_IN_USE ||
+                            error == ERROR_MAX_CAMERAS_IN_USE ||
+                            error == ERROR_CAMERA_DISABLED
+                        scheduleRetryOrFail("Errore CameraDevice code=$error", transient)
+                    }
+                }
+            )
+        } catch (cae: android.hardware.camera2.CameraAccessException) {
+            val transient = cae.reason == android.hardware.camera2.CameraAccessException.CAMERA_IN_USE ||
+                cae.reason == android.hardware.camera2.CameraAccessException.MAX_CAMERAS_IN_USE ||
+                cae.reason == android.hardware.camera2.CameraAccessException.CAMERA_DISABLED
+            scheduleRetryOrFail("Impossibile aprire Camera2: ${cae.message}", transient)
+        } catch (t: Throwable) {
+            scheduleRetryOrFail("Impossibile aprire Camera2: ${t.message}", transient = false)
         }
     }
 
@@ -170,6 +249,8 @@ class Camera2VideoController(context: Context) {
 
     fun close() {
         cameraHandler.post {
+            cancelPendingRetry()
+            openGeneration += 1L
             closeSessionOnly()
             closeCameraOnly()
             previewSurface = null
@@ -179,6 +260,8 @@ class Camera2VideoController(context: Context) {
 
     fun release() {
         cameraHandler.post {
+            cancelPendingRetry()
+            openGeneration += 1L
             closeSessionOnly()
             closeCameraOnly()
             previewSurface = null
@@ -187,7 +270,13 @@ class Camera2VideoController(context: Context) {
         }
     }
 
+    private fun cancelPendingRetry() {
+        pendingRetryRunnable?.let { cameraHandler.removeCallbacks(it) }
+        pendingRetryRunnable = null
+    }
+
     private fun createSession(
+        gen: Long,
         preview: Surface,
         recorder: Surface?,
         config: CameraConfig,
@@ -195,9 +284,10 @@ class Camera2VideoController(context: Context) {
         onReady: (() -> Unit)?,
         onError: ((String) -> Unit)?
     ) {
+        if (gen != openGeneration) return
         val device = cameraDevice ?: return
         if (!preview.isValid || (recorder != null && !recorder.isValid)) {
-            Log.w(TAG, "createSession annullato: surface non valida")
+            Log.w(TAG, "createSession annullato (gen=$gen): surface non valida")
             return
         }
         val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
@@ -224,25 +314,40 @@ class Camera2VideoController(context: Context) {
                 cameraExecutor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
+                        if (gen != openGeneration || !preview.isValid) {
+                            try {
+                                session.close()
+                            } catch (_: Throwable) {
+                            }
+                            return
+                        }
                         captureSession = session
                         try {
                             val req = buildRepeatingRequest(device, config, caps).build()
                             session.setRepeatingRequest(req, null, cameraHandler)
                             onReady?.invoke()
                         } catch (t: Throwable) {
-                            onError?.invoke("Errore avvio repeating request: ${t.message}")
+                            if (gen == openGeneration && preview.isValid) {
+                                Log.e(TAG, "Errore avvio repeating request (gen=$gen): ${t.message}")
+                                onError?.invoke("Errore avvio repeating request: ${t.message}")
+                            }
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        onError?.invoke("Configurazione CameraCaptureSession fallita (HDR=$useHlg10)")
+                        if (gen == openGeneration && preview.isValid) {
+                            Log.e(TAG, "Configurazione CameraCaptureSession fallita (HDR=$useHlg10, gen=$gen)")
+                            onError?.invoke("Configurazione CameraCaptureSession fallita (HDR=$useHlg10)")
+                        }
                     }
                 }
             )
             device.createCaptureSession(sessionConfig)
         } catch (t: Throwable) {
-            Log.w(TAG, "createSession exception: ${t.message}")
-            onError?.invoke("Errore sessione Camera2: ${t.message}")
+            Log.w(TAG, "createSession exception (gen=$gen): ${t.message}")
+            if (gen == openGeneration && preview.isValid) {
+                onError?.invoke("Errore sessione Camera2: ${t.message}")
+            }
         }
     }
 

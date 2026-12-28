@@ -119,12 +119,18 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         if (_lastClipThumbnail.value == null) {
             loadLatestSavedClip()
         }
+        val surface = previewSurface
+        if (surface != null && surface.isValid && !_recordingState.value.isRecording && !_recordingState.value.isFinalizing) {
+            openCameraWithCurrentConfig(surface)
+        }
     }
 
     fun onAppBackground() {
         if (_recordingState.value.isRecording) {
             stopRecording()
         }
+        cameraController.close()
+        glPipeline.release()
         gyroTracker.stop()
         audioEngine.stop()
         deviceMonitor.stop()
@@ -186,6 +192,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private fun openCameraWithCurrentConfig(preview: Surface, config: CameraConfig = _cameraConfig.value) {
         syncGyroTrackerState(config)
+        val clearTransientError = {
+            _recordingState.update { if (it.errorMessage != null) it.copy(errorMessage = null) else it }
+        }
         if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
             glPipeline.horizonLock = config.horizonLock
             glPipeline.start(
@@ -196,6 +205,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                     cameraController.openCamera(
                         previewSurface = glCamSurface,
                         config = config,
+                        onReady = clearTransientError,
                         onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
                     )
                 },
@@ -206,6 +216,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             cameraController.openCamera(
                 previewSurface = preview,
                 config = config,
+                onReady = clearTransientError,
                 onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
             )
         }
@@ -437,7 +448,11 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             retriever.setDataSource(ctx, uri)
             val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             if (frame != null) {
-                return Bitmap.createScaledBitmap(frame, 160, 160, true)
+                val scaled = Bitmap.createScaledBitmap(frame, 160, 160, true)
+                if (scaled !== frame) {
+                    frame.recycle()
+                }
+                return scaled
             }
         } catch (_: Throwable) {
         } finally {
