@@ -38,6 +38,8 @@ class AvMediaRecorder(private val context: Context) {
         private const val MAX_DRAIN_IDLE_TICKS = 60
     }
 
+    data class SavedClip(val fileName: String, val uri: Uri)
+
     private data class AudioChunk(val data: ByteArray, val size: Int, val ptsUs: Long)
 
     private var videoEncoder: MediaCodec? = null
@@ -173,7 +175,7 @@ class AvMediaRecorder(private val context: Context) {
         }
     }
 
-    fun stopAndRelease(): String? {
+    fun stopAndRelease(): SavedClip? {
         val wasRunning = running.getAndSet(false)
         if (wasRunning) {
             try {
@@ -228,12 +230,14 @@ class AvMediaRecorder(private val context: Context) {
         }
         outputPfd = null
 
+        var savedClip: SavedClip? = null
         outputUri?.let { uri ->
-            if (didStartMuxer) {
+            if (didStartMuxer && !outputFileName.isNullOrBlank()) {
                 val doneValues = ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
                 }
                 context.contentResolver.update(uri, doneValues, null, null)
+                savedClip = SavedClip(outputFileName!!, uri)
             } else {
                 context.contentResolver.delete(uri, null, null)
                 outputFileName = null
@@ -241,7 +245,7 @@ class AvMediaRecorder(private val context: Context) {
         }
         outputUri = null
 
-        return outputFileName
+        return savedClip
     }
 
     private fun feedAudioLoop() {

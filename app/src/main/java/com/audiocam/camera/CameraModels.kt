@@ -1,5 +1,6 @@
 package com.audiocam.camera
 
+import android.net.Uri
 import android.util.Range
 import android.util.Size
 
@@ -90,5 +91,6 @@ data class RecordingState(
     val isFinalizing: Boolean = false,
     val durationMs: Long = 0L,
     val lastSavedFileName: String? = null,
+    val lastSavedUri: Uri? = null,
     val errorMessage: String? = null
 )

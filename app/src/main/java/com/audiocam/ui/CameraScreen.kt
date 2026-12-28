@@ -1,8 +1,10 @@
 package com.audiocam.ui
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -45,9 +47,9 @@ import androidx.compose.material.icons.rounded.GridOff
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -78,10 +80,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -114,7 +119,9 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
     val recording by viewModel.recordingState.collectAsState()
     val deviceOrientation by viewModel.deviceOrientationDegrees.collectAsState()
     val savedBanner by viewModel.savedBanner.collectAsState()
+    val lastClipThumbnail by viewModel.lastClipThumbnail.collectAsState()
 
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
@@ -528,6 +535,52 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Anteprima primo frame ultima clip (apre la Galleria / player video)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (recording.lastSavedUri != null) {
+                                    Color.White.copy(alpha = 0.72f)
+                                } else {
+                                    Color.White.copy(alpha = 0.25f)
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !recording.isRecording && recording.lastSavedUri != null) {
+                                val uri = recording.lastSavedUri ?: return@clickable
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "video/mp4")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                try {
+                                    context.startActivity(viewIntent)
+                                } catch (_: Throwable) {
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = lastClipThumbnail
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Apri ultima clip",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.PlayArrow,
+                                contentDescription = "Nessuna clip",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
                     FilledTonalIconButton(
                         onClick = { showMixer = !showMixer },
                         modifier = Modifier.size(38.dp),
@@ -547,7 +600,12 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             contentColor = if (showWb) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     ) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "Bilanciamento Bianco", modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "WB",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.5).sp
+                        )
                     }
 
                     // Shutter Button Expressive ridotto (~25%)

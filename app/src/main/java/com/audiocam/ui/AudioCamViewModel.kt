@@ -1,11 +1,17 @@
 package com.audiocam.ui
 
 import android.app.Application
+import android.content.ContentUris
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
+import android.util.Size
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -79,6 +85,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     private val _savedBanner = MutableStateFlow<String?>(null)
     val savedBanner: StateFlow<String?> = _savedBanner.asStateFlow()
 
+    private val _lastClipThumbnail = MutableStateFlow<Bitmap?>(null)
+    val lastClipThumbnail: StateFlow<Bitmap?> = _lastClipThumbnail.asStateFlow()
+
     private var previewSurface: Surface? = null
     private var timerJob: Job? = null
 
@@ -107,6 +116,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         deviceMonitor.start()
         audioEngine.start()
         syncGyroTrackerState(_cameraConfig.value)
+        if (_lastClipThumbnail.value == null) {
+            loadLatestSavedClip()
+        }
     }
 
     fun onAppBackground() {
@@ -363,16 +375,81 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch(Dispatchers.IO) {
             delay(120)
-            val savedName = recorder?.stopAndRelease()
+            val savedClip = recorder?.stopAndRelease()
             gw?.close()
             _recordingState.update {
-                it.copy(isRecording = false, isFinalizing = false, lastSavedFileName = savedName)
+                it.copy(
+                    isRecording = false,
+                    isFinalizing = false,
+                    lastSavedFileName = savedClip?.fileName ?: it.lastSavedFileName,
+                    lastSavedUri = savedClip?.uri ?: it.lastSavedUri
+                )
             }
-            if (!savedName.isNullOrBlank()) {
-                _savedBanner.value = "Salvato: $savedName"
+            if (savedClip != null) {
+                _lastClipThumbnail.value = loadVideoThumbnail(savedClip.uri)
+                _savedBanner.value = "Salvato: ${savedClip.fileName}"
                 delay(3000)
                 _savedBanner.value = null
             }
+        }
+    }
+
+    private fun loadLatestSavedClip() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val projection = arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME
+            )
+            val selection = "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Video.Media.IS_PENDING} = 0"
+            val args = arrayOf("%Movies/AudioCam%")
+            val sort = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            try {
+                ctx.contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    selection,
+                    args,
+                    sort
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val id = cursor.getLong(0)
+                        val name = cursor.getString(1)
+                        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                        val bmp = loadVideoThumbnail(uri)
+                        _recordingState.update {
+                            if (it.lastSavedUri == null) it.copy(lastSavedFileName = name, lastSavedUri = uri) else it
+                        }
+                        if (_lastClipThumbnail.value == null && bmp != null) {
+                            _lastClipThumbnail.value = bmp
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun loadVideoThumbnail(uri: Uri): Bitmap? {
+        val ctx = getApplication<Application>()
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(ctx, uri)
+            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            if (frame != null) {
+                return Bitmap.createScaledBitmap(frame, 160, 160, true)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+        }
+        return try {
+            ctx.contentResolver.loadThumbnail(uri, Size(160, 160), null)
+        } catch (_: Throwable) {
+            null
         }
     }
 
