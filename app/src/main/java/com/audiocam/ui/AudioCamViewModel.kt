@@ -254,11 +254,23 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setFrameRate(fps: FrameRate) {
-        reopenSessionWithConfig { it.copy(frameRate = fps) }
+        reopenSessionWithConfig {
+            if (fps == FrameRate.FPS_60) {
+                it.copy(frameRate = fps, dynamicRange = DynamicRangeMode.SDR_8BIT)
+            } else {
+                it.copy(frameRate = fps)
+            }
+        }
     }
 
     fun setDynamicRange(mode: DynamicRangeMode) {
-        reopenSessionWithConfig { it.copy(dynamicRange = mode) }
+        reopenSessionWithConfig {
+            if (mode == DynamicRangeMode.HDR_HLG10) {
+                it.copy(dynamicRange = mode, frameRate = FrameRate.FPS_30)
+            } else {
+                it.copy(dynamicRange = mode)
+            }
+        }
     }
 
     fun setStabilization(mode: StabilizationMode) {

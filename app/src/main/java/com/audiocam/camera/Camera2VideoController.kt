@@ -144,7 +144,8 @@ class Camera2VideoController(context: Context) {
         onError: ((String) -> Unit)?
     ) {
         val device = cameraDevice ?: return
-        val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
+        val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
+        val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && targetFps <= 30
         val profile = if (useHlg10) DynamicRangeProfiles.HLG10 else DynamicRangeProfiles.STANDARD
 
         val outputs = mutableListOf<OutputConfiguration>()
@@ -195,7 +196,7 @@ class Camera2VideoController(context: Context) {
             previewSurface?.let { addTarget(it) }
             recordSurface?.let { addTarget(it) }
 
-            val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
+            val targetFps = if (config.frameRate == FrameRate.FPS_60 && caps.supports60Fps && config.dynamicRange != DynamicRangeMode.HDR_HLG10) 60 else 30
             val fpsRange = CameraCapabilities.pickBestFpsRange(caps.supportedFpsRanges, targetFps)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
 

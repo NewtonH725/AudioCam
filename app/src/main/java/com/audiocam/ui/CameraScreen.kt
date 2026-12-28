@@ -737,7 +737,7 @@ private fun SettingsSheetContent(
             Column {
                 Text("HDR 10-bit (HLG)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = if (supportsHlg10) "HEVC Main10 BT.2020" else "Non supportato da questo sensore",
+                    text = if (supportsHlg10) "HEVC Main10 BT.2020 (30 fps su Pixel)" else "Non supportato da questo sensore",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

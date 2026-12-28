@@ -36,5 +36,8 @@ Replicare la resa video nativa della Google Fotocamera su Pixel 9 Pro XL, manten
   - L'aggiornamento avviene in tempo reale sia in preview che durante la registrazione via `setRepeatingRequest`.
 
 ## 4. Casi Limite
+- **Pixel 9 Pro XL Lyric HAL (`HLG10` vs `60 fps`)**: i test dal vivo hanno confermato che `DynamicRangeProfiles.HLG10` e `FPS > 30` sono mutuamente esclusivi su Lyric HAL (`IsFeatureCombinationSupported returns false` / error `-22`). Pertanto:
+  - Modalità `60 fps` usa automaticamente `SDR 8-bit`.
+  - Modalità `HDR 10-bit (HLG10)` imposta automaticamente `30 fps`.
 - Se si cambia risoluzione, FPS o profilo HDR, la `CameraCaptureSession` deve essere ricreata (non è consentito mentre `isRecording == true`: i controlli strutturali vanno bloccati durante la registrazione).
 - Se l'encoder HEVC Main10 non è disponibile su un device di test/emulatore, effettuare fallback automatico a SDR 8-bit notificando lo stato nella UI.
