@@ -37,11 +37,11 @@ enum class AudioRoutingStatus {
  */
 data class AudioMixerConfig(
     val djiGainDb: Float = 0f,
-    val ambientGainDb: Float = -6f,
+    val ambientGainDb: Float = 0f,
     val djiMuted: Boolean = false,
     val ambientMuted: Boolean = false,
     val limiterEnabled: Boolean = true,
-    val antiEchoDucking: Boolean = true,
+    val antiEchoDucking: Boolean = false,
     val djiDelayMs: Int = 40
 )
 

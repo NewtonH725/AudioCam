@@ -51,7 +51,16 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         private const val MIN_FREE_STORAGE_BYTES = 500L * 1024L * 1024L
+        private const val PREFS_MIXER = "audiocam_mixer_prefs"
+        private const val KEY_DJI_GAIN = "dji_gain_db"
+        private const val KEY_AMB_GAIN = "ambient_gain_db"
+        private const val KEY_DJI_MUTE = "dji_muted"
+        private const val KEY_AMB_MUTE = "ambient_muted"
+        private const val KEY_ANTI_ECHO = "anti_echo_ducking"
+        private const val KEY_DJI_DELAY = "dji_delay_ms"
     }
+
+    private val mixerPrefs = application.getSharedPreferences(PREFS_MIXER, android.content.Context.MODE_PRIVATE)
 
     private val audioManager = application.getSystemService(AudioManager::class.java)
     private val deviceMonitor = AudioDeviceMonitor(application)
@@ -73,7 +82,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     private val _cameraConfig = MutableStateFlow(CameraConfig())
     val cameraConfig: StateFlow<CameraConfig> = _cameraConfig.asStateFlow()
 
-    private val _mixerConfig = MutableStateFlow(AudioMixerConfig())
+    private val _mixerConfig = MutableStateFlow(loadSavedMixerConfig())
     val mixerConfig: StateFlow<AudioMixerConfig> = _mixerConfig.asStateFlow()
 
     private val _recordingState = MutableStateFlow(RecordingState())
@@ -92,6 +101,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     private var timerJob: Job? = null
 
     init {
+        audioEngine.updateMixerConfig(_mixerConfig.value)
         viewModelScope.launch {
             var lastUsbId: Int? = null
             audioDevices.collect { state ->
@@ -595,6 +605,31 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val next = transform(_mixerConfig.value)
         _mixerConfig.value = next
         audioEngine.updateMixerConfig(next)
+        saveMixerConfig(next)
+    }
+
+    private fun loadSavedMixerConfig(): AudioMixerConfig {
+        val defaults = AudioMixerConfig()
+        return AudioMixerConfig(
+            djiGainDb = mixerPrefs.getFloat(KEY_DJI_GAIN, defaults.djiGainDb).coerceIn(-24f, 12f),
+            ambientGainDb = mixerPrefs.getFloat(KEY_AMB_GAIN, defaults.ambientGainDb).coerceIn(-24f, 12f),
+            djiMuted = mixerPrefs.getBoolean(KEY_DJI_MUTE, defaults.djiMuted),
+            ambientMuted = mixerPrefs.getBoolean(KEY_AMB_MUTE, defaults.ambientMuted),
+            limiterEnabled = defaults.limiterEnabled,
+            antiEchoDucking = mixerPrefs.getBoolean(KEY_ANTI_ECHO, defaults.antiEchoDucking),
+            djiDelayMs = mixerPrefs.getInt(KEY_DJI_DELAY, defaults.djiDelayMs).coerceIn(0, 300)
+        )
+    }
+
+    private fun saveMixerConfig(cfg: AudioMixerConfig) {
+        mixerPrefs.edit()
+            .putFloat(KEY_DJI_GAIN, cfg.djiGainDb)
+            .putFloat(KEY_AMB_GAIN, cfg.ambientGainDb)
+            .putBoolean(KEY_DJI_MUTE, cfg.djiMuted)
+            .putBoolean(KEY_AMB_MUTE, cfg.ambientMuted)
+            .putBoolean(KEY_ANTI_ECHO, cfg.antiEchoDucking)
+            .putInt(KEY_DJI_DELAY, cfg.djiDelayMs)
+            .apply()
     }
 
     fun clearError() {
