@@ -142,9 +142,12 @@ class GlGyroStabilizerPipeline(
 
     private val texMatrix = FloatArray(16)
     private val stabMatrix = FloatArray(16)
-    private val previewRotMatrix = FloatArray(16)
-    private val previewCombinedMatrix = FloatArray(16)
+    private val encoderRotMatrix = FloatArray(16)
+    private val encoderCombinedMatrix = FloatArray(16)
     private val surfaceSize = IntArray(2)
+    private var loggedFirstFrame = false
+    private var loggedPreviewSize = false
+    private var loggedEncoderSize = false
 
     @Volatile
     private var active = false
@@ -342,6 +345,14 @@ class GlGyroStabilizerPipeline(
             Matrix.setIdentityM(stabMatrix, 0)
         }
 
+        if (!loggedFirstFrame) {
+            loggedFirstFrame = true
+            Log.i(
+                TAG,
+                "First GL frame texMatrix=[${texMatrix[0]}, ${texMatrix[1]}, ${texMatrix[4]}, ${texMatrix[5]}, tx=${texMatrix[12]}, ty=${texMatrix[13]}] sensorOri=$sensorOrientation front=$isFrontCamera"
+            )
+        }
+
         if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
             drawToSurface(previewEglSurface, presentationTimeNs = null, isPreview = true)
         }
@@ -350,17 +361,19 @@ class GlGyroStabilizerPipeline(
         }
     }
 
-    private fun computePreviewOrientationMatrix(out: FloatArray) {
+    /**
+     * Su Android Camera2, `SurfaceTexture.getTransformMatrix(texMatrix)` incorpora già la rotazione
+     * del sensore (es. +90° posteriore -> orientamento portrait 9:16).
+     * - Sulla PREVIEW (SurfaceView 1080x1920 portrait): nessuna rotazione extra, così l'immagine è
+     *   già dritta 1:1 senza deformazioni.
+     * - Sull'ENCODER (MediaCodec 3840x2160 landscape): applichiamo `-sensorOrientation` per
+     *   annullare la rotazione di `texMatrix` e scrivere un buffer landscape 1:1 identico a Camera2
+     *   diretto, che `MediaMuxer.setOrientationHint(...)` orienta correttamente sia in Portrait che in Landscape.
+     */
+    private fun computeEncoderDeRotateMatrix(out: FloatArray) {
         Matrix.setIdentityM(out, 0)
         Matrix.translateM(out, 0, 0.5f, 0.5f, 0f)
-        if (isFrontCamera) {
-            // Mirror orizzontale selfie + allineamento orientamento sensore frontale (270°)
-            Matrix.rotateM(out, 0, sensorOrientation.toFloat(), 0f, 0f, 1f)
-            Matrix.scaleM(out, 0, 1f, -1f, 1f)
-        } else {
-            // Posteriore (90°): ruota la texture landscape 16:9 per riempire il SurfaceView portrait 9:16 senza stiramento
-            Matrix.rotateM(out, 0, sensorOrientation.toFloat(), 0f, 0f, 1f)
-        }
+        Matrix.rotateM(out, 0, -sensorOrientation.toFloat(), 0f, 0f, 1f)
         Matrix.translateM(out, 0, -0.5f, -0.5f, 0f)
     }
 
@@ -368,6 +381,13 @@ class GlGyroStabilizerPipeline(
         if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_WIDTH, surfaceSize, 0)
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_HEIGHT, surfaceSize, 1)
+        if (isPreview && !loggedPreviewSize) {
+            loggedPreviewSize = true
+            Log.i(TAG, "GL preview surfaceSize=${surfaceSize[0]}x${surfaceSize[1]}")
+        } else if (!isPreview && !loggedEncoderSize) {
+            loggedEncoderSize = true
+            Log.i(TAG, "GL encoder surfaceSize=${surfaceSize[0]}x${surfaceSize[1]}")
+        }
         GLES20.glViewport(0, 0, surfaceSize[0], surfaceSize[1])
 
         GLES20.glUseProgram(programId)
@@ -384,11 +404,11 @@ class GlGyroStabilizerPipeline(
         GLES20.glUniform1f(uLutSizeLoc, if (uploadedLutSize >= 2f) uploadedLutSize else 33f)
 
         val activeStabMatrix = if (isPreview) {
-            computePreviewOrientationMatrix(previewRotMatrix)
-            Matrix.multiplyMM(previewCombinedMatrix, 0, stabMatrix, 0, previewRotMatrix, 0)
-            previewCombinedMatrix
-        } else {
             stabMatrix
+        } else {
+            computeEncoderDeRotateMatrix(encoderRotMatrix)
+            Matrix.multiplyMM(encoderCombinedMatrix, 0, stabMatrix, 0, encoderRotMatrix, 0)
+            encoderCombinedMatrix
         }
 
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
@@ -457,6 +477,9 @@ class GlGyroStabilizerPipeline(
         oesTexId = 0
         lutTexId = 0
         uploadedLutSize = 0f
+        loggedFirstFrame = false
+        loggedPreviewSize = false
+        loggedEncoderSize = false
         encoderEglSurface = EGL14.EGL_NO_SURFACE
         previewEglSurface = EGL14.EGL_NO_SURFACE
         pbufferSurface = EGL14.EGL_NO_SURFACE
