@@ -566,7 +566,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             Icon(
                                 Icons.Rounded.GraphicEq,
                                 contentDescription = "Mixer Audio",
-                                tint = if (showMixer) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.90f),
+                                tint = if (showMixer) MaterialTheme.colorScheme.primary else Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -580,7 +580,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = (-0.5).sp,
-                                color = if (showWb) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.90f)
+                                color = if (showWb) MaterialTheme.colorScheme.primary else Color.White
                             )
                         }
                     }
@@ -634,9 +634,9 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             label = "slowMoBg"
                         )
                         val slowMoFg = when {
-                            recording.isRecording && !slowMoActive -> Color.White.copy(alpha = 0.30f)
+                            recording.isRecording && !slowMoActive -> Color.White.copy(alpha = 0.35f)
                             slowMoActive -> Color.Black
-                            else -> Color.White.copy(alpha = 0.72f)
+                            else -> Color.White
                         }
                         Box(
                             modifier = Modifier
@@ -660,7 +660,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         val orientColor = when {
                             recording.isRecording -> Color.White.copy(alpha = 0.35f)
                             cameraConfig.orientationLock != OrientationLock.AUTO -> MaterialTheme.colorScheme.primary
-                            else -> Color.White.copy(alpha = 0.90f)
+                            else -> Color.White
                         }
                         Row(
                             modifier = Modifier
@@ -700,7 +700,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             Icon(
                                 Icons.Rounded.Cameraswitch,
                                 contentDescription = "Cambia Camera",
-                                tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.90f),
+                                tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -951,64 +951,87 @@ private fun ExpressiveWhiteBalanceCard(
     onKelvinChange: (Int) -> Unit,
     onTintChange: (Int) -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (mode == WhiteBalanceMode.CUSTOM_KELVIN) Color.Black.copy(alpha = 0.62f) else Color.Black.copy(alpha = 0.42f))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                items(WhiteBalanceMode.entries) { wbMode ->
-                    FilterChip(
-                        selected = mode == wbMode,
-                        onClick = { onModeSelected(wbMode) },
-                        label = { Text(wbMode.label, fontSize = 10.5.sp) },
-                        modifier = Modifier.height(30.dp)
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(WhiteBalanceMode.entries) { wbMode ->
+                val selected = mode == wbMode
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
+                    label = "wbPillBg"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.62f),
+                    label = "wbTextColor"
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(pillBg)
+                        .clickable { onModeSelected(wbMode) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = wbMode.label,
+                        fontSize = if (selected) 13.sp else 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = textColor
                     )
                 }
             }
-            if (mode == WhiteBalanceMode.CUSTOM_KELVIN) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFFFF8F00), Color(0xFFFFF8E1), Color(0xFF4FC3F7))
-                            )
+        }
+        if (mode == WhiteBalanceMode.CUSTOM_KELVIN) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFFFF8F00), Color(0xFFFFF8E1), Color(0xFF4FC3F7))
                         )
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${kelvin}K", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(54.dp))
-                    Slider(
-                        value = kelvin.toFloat(),
-                        onValueChange = { onKelvinChange(it.roundToInt()) },
-                        valueRange = WhiteBalanceMath.MIN_KELVIN.toFloat()..WhiteBalanceMath.MAX_KELVIN.toFloat(),
-                        modifier = Modifier.weight(1f).height(28.dp)
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF66BB6A), Color(0xFFE0E0E0), Color(0xFFEC407A))
-                            )
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${kelvin}K", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.width(56.dp))
+                Slider(
+                    value = kelvin.toFloat(),
+                    onValueChange = { onKelvinChange(it.roundToInt()) },
+                    valueRange = WhiteBalanceMath.MIN_KELVIN.toFloat()..WhiteBalanceMath.MAX_KELVIN.toFloat(),
+                    modifier = Modifier.weight(1f).height(28.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF66BB6A), Color(0xFFE0E0E0), Color(0xFFEC407A))
                         )
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Tint $tint", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(54.dp))
-                    Slider(
-                        value = tint.toFloat(),
-                        onValueChange = { onTintChange(it.roundToInt()) },
-                        valueRange = WhiteBalanceMath.MIN_TINT.toFloat()..WhiteBalanceMath.MAX_TINT.toFloat(),
-                        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.secondary),
-                        modifier = Modifier.weight(1f).height(28.dp)
                     )
-                }
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Tint $tint", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.width(56.dp))
+                Slider(
+                    value = tint.toFloat(),
+                    onValueChange = { onTintChange(it.roundToInt()) },
+                    valueRange = WhiteBalanceMath.MIN_TINT.toFloat()..WhiteBalanceMath.MAX_TINT.toFloat(),
+                    colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.secondary),
+                    modifier = Modifier.weight(1f).height(28.dp)
+                )
             }
         }
     }
