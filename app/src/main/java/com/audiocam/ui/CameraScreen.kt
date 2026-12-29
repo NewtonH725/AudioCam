@@ -176,11 +176,17 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     }
                 }
         ) {
+            val usesGlPipeline = cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU ||
+                cameraConfig.colorLut != ColorLutPreset.NONE
+            val targetBufW = if (usesGlPipeline) 1080 else 1920
+            val targetBufH = if (usesGlPipeline) 1920 else 1080
+
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
-                        holder.setFixedSize(1920, 1080)
+                        tag = Pair(targetBufW, targetBufH)
+                        holder.setFixedSize(targetBufW, targetBufH)
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
@@ -192,6 +198,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                 viewModel.onPreviewSurfaceDestroyed()
                             }
                         })
+                    }
+                },
+                update = { sv ->
+                    val desired = Pair(targetBufW, targetBufH)
+                    if (sv.tag != desired) {
+                        sv.tag = desired
+                        sv.holder.setFixedSize(targetBufW, targetBufH)
                     }
                 }
             )
