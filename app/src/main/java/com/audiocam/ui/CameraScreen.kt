@@ -176,38 +176,33 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     }
                 }
         ) {
-            val usesGlPipeline = cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU ||
-                cameraConfig.colorLut != ColorLutPreset.NONE
+            val usesGlPipeline = cameraConfig.dynamicRange != DynamicRangeMode.HDR_HLG10
             val targetBufW = if (usesGlPipeline) 1080 else 1920
             val targetBufH = if (usesGlPipeline) 1920 else 1080
 
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        tag = Pair(targetBufW, targetBufH)
-                        holder.setFixedSize(targetBufW, targetBufH)
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) = Unit
+            // Ricrea pulitamente il SurfaceView solo al cambio tra pipeline GL (SDR) e Camera2 diretto (HDR10)
+            // evitando conflitti NATIVE_WINDOW_API_CAMERA vs NATIVE_WINDOW_API_EGL.
+            androidx.compose.runtime.key(usesGlPipeline) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        SurfaceView(ctx).apply {
+                            holder.setFixedSize(targetBufW, targetBufH)
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                viewModel.onPreviewSurfaceAvailable(holder.surface)
-                            }
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    viewModel.onPreviewSurfaceAvailable(holder.surface)
+                                }
 
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                viewModel.onPreviewSurfaceDestroyed()
-                            }
-                        })
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    viewModel.onPreviewSurfaceDestroyed()
+                                }
+                            })
+                        }
                     }
-                },
-                update = { sv ->
-                    val desired = Pair(targetBufW, targetBufH)
-                    if (sv.tag != desired) {
-                        sv.tag = desired
-                        sv.holder.setFixedSize(targetBufW, targetBufH)
-                    }
-                }
-            )
+                )
+            }
 
             // Overlay Griglia dei Terzi
             if (cameraConfig.showGrid) {

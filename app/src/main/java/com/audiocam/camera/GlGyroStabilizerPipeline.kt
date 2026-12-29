@@ -189,6 +189,7 @@ class GlGyroStabilizerPipeline(
             if (eglDisplay != EGL14.EGL_NO_DISPLAY && lutTexId != 0 && lutData != null) {
                 if (EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) {
                     uploadLutTexture(lutData)
+                    Log.i(TAG, "3D LUT caricata in GPU (${lutData.size}^3 -> ${lutData.width}x${lutData.height})")
                 }
             }
         }

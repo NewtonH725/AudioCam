@@ -207,8 +207,9 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun needsGlPipeline(config: CameraConfig): Boolean {
-        return config.stabilization == StabilizationMode.ACTION_GYRO_GPU ||
-            config.colorLut != ColorLutPreset.NONE
+        // Pipeline GPU sempre attiva in SDR (0 ms switch LUT/Gyro, zero conflitti API_CAMERA vs API_EGL);
+        // disattivata solo in HDR 10-bit HLG (che usa connessione diretta Camera2 -> SurfaceView).
+        return config.dynamicRange != DynamicRangeMode.HDR_HLG10
     }
 
     private fun resolveLutData(preset: ColorLutPreset): Lut3DLoader.Lut3DData? {
@@ -224,6 +225,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             _recordingState.update { if (it.errorMessage != null) it.copy(errorMessage = null) else it }
         }
         if (needsGlPipeline(config)) {
+            cameraController.close()
             glPipeline.gyroStabilizationEnabled = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
             glPipeline.horizonLock = config.horizonLock
             glPipeline.isFrontCamera = config.useFrontCamera
