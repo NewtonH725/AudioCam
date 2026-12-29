@@ -334,7 +334,8 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 ) {
                     Text(
                         text = if (lutActive) "LUT · ${cameraConfig.colorLut.label}" else "LUT",
-                        fontSize = 12.sp,
+                        fontSize = if (lutActive) 11.5.sp else 12.sp,
+                        maxLines = 1,
                         fontWeight = if (lutActive || showLut) FontWeight.ExtraBold else FontWeight.SemiBold,
                         color = when {
                             recording.isRecording && !lutActive -> Color.White.copy(alpha = 0.35f)
@@ -396,16 +397,16 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
             }
 
             AnimatedVisibility(visible = showLut && !recording.isRecording, enter = fadeIn(), exit = fadeOut()) {
-                Row(
+                LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color.Black.copy(alpha = 0.56f))
                         .padding(horizontal = 8.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ColorLutPreset.entries.forEach { preset ->
+                    items(ColorLutPreset.entries) { preset ->
                         val selected = cameraConfig.colorLut == preset
                         val pillBg by animateColorAsState(
                             targetValue = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
@@ -426,12 +427,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     viewModel.setColorLut(preset)
                                     showLut = false
                                 }
-                                .padding(horizontal = 14.dp, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = preset.label,
-                                fontSize = if (selected) 13.sp else 12.sp,
+                                fontSize = if (selected) 12.5.sp else 11.5.sp,
+                                maxLines = 1,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = textColor
                             )

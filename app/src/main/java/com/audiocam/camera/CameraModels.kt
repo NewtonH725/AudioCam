@@ -50,9 +50,18 @@ enum class OrientationLock(val label: String) {
     LANDSCAPE("Orizzontale")
 }
 
-enum class ColorLutPreset(val label: String, val assetPath: String?) {
+enum class ColorLutPreset(
+    val label: String,
+    val assetPath: String?,
+    val halationStrength: Float = 0f
+) {
     NONE("Off", null),
-    FUJIFILM_ETERNA("Eterna", "luts/fujifilm_eterna.cube")
+    FUJIFILM_ETERNA("Eterna", "luts/fujifilm_eterna.cube"),
+    KODAK_2383("Kodak 2383", "luts/kodak_2383.cube"),
+    TEAL_ORANGE("Teal & Orange", "luts/teal_orange.cube"),
+    KODAK_PORTRA_400("Portra 400", "luts/kodak_portra_400.cube"),
+    FUJI_3513("Fuji 3513", "luts/fuji_3513.cube"),
+    CINESTILL_800T("CineStill 800T", "luts/cinestill_800t.cube", halationStrength = 0.18f)
 }
 
 data class CameraConfig(

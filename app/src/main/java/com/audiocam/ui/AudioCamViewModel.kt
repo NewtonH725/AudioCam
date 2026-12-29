@@ -277,7 +277,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                     _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
                     null
                 }
-                glPipeline.setLutData(lutData)
+                glPipeline.setLutData(lutData, halationStrength = config.colorLut.halationStrength)
                 glPipeline.start(
                     previewSurface = preview,
                     width = streamSize.width,
@@ -706,7 +706,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
                 null
             }
-            glPipeline.setLutData(lutData)
+            glPipeline.setLutData(lutData, halationStrength = preset.halationStrength)
         } else {
             reopenSessionWithConfig { next }
         }

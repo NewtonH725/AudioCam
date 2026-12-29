@@ -1,7 +1,9 @@
 package com.audiocam.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class Lut3DLoaderTest {
 
@@ -40,5 +42,32 @@ class Lut3DLoaderTest {
         assertEquals(0, data.rgbBytes[idx2].toInt() and 0xFF)
         assertEquals(255, data.rgbBytes[idx2 + 1].toInt() and 0xFF)
         assertEquals(255, data.rgbBytes[idx2 + 2].toInt() and 0xFF)
+    }
+
+    @Test
+    fun parseCube_allBundledAssetLuts_areValid33x33x33() {
+        val lutsDir = listOf(
+            File("src/main/assets/luts"),
+            File("app/src/main/assets/luts")
+        ).firstOrNull { it.isDirectory }
+        assertTrue("Directory assets/luts non trovata", lutsDir != null)
+
+        val expected = listOf(
+            "fujifilm_eterna.cube",
+            "kodak_2383.cube",
+            "teal_orange.cube",
+            "kodak_portra_400.cube",
+            "fuji_3513.cube",
+            "cinestill_800t.cube"
+        )
+        expected.forEach { fileName ->
+            val file = File(lutsDir, fileName)
+            assertTrue("File mancante: ${file.path}", file.exists())
+            val data = Lut3DLoader.parseCube(file.readText())
+            assertEquals("size mismatch in $fileName", 33, data.size)
+            assertEquals("width mismatch in $fileName", 1089, data.width)
+            assertEquals("height mismatch in $fileName", 33, data.height)
+            assertEquals("bytes mismatch in $fileName", 1089 * 33 * 3, data.rgbBytes.size)
+        }
     }
 }

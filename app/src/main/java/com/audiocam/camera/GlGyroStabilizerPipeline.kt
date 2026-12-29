@@ -55,6 +55,7 @@ class GlGyroStabilizerPipeline(
             uniform sampler2D sLutTexture;
             uniform float uLutEnabled;
             uniform float uLutSize;
+            uniform float uHalationStrength;
 
             vec3 applyLut3D(vec3 color) {
                 float N = uLutSize;
@@ -76,9 +77,25 @@ class GlGyroStabilizerPipeline(
                 return mix(col0, col1, fracB);
             }
 
+            float highlightWeight(vec2 uv) {
+                vec3 c = texture2D(sTexture, clamp(uv, 0.0, 1.0)).rgb;
+                float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                return smoothstep(0.76, 1.0, luma);
+            }
+
             void main() {
                 vec4 src = texture2D(sTexture, vTexCoord);
                 vec3 graded = (uLutEnabled > 0.5) ? applyLut3D(src.rgb) : src.rgb;
+                if (uHalationStrength > 0.01) {
+                    float d = 0.0045;
+                    float glow = 0.25 * (
+                        highlightWeight(vTexCoord + vec2( d, 0.0)) +
+                        highlightWeight(vTexCoord + vec2(-d, 0.0)) +
+                        highlightWeight(vTexCoord + vec2(0.0,  d)) +
+                        highlightWeight(vTexCoord + vec2(0.0, -d))
+                    );
+                    graded = clamp(graded + vec3(1.0, 0.36, 0.12) * glow * uHalationStrength, 0.0, 1.0);
+                }
                 gl_FragColor = vec4(graded, src.a);
             }
         """
@@ -99,6 +116,9 @@ class GlGyroStabilizerPipeline(
 
     @Volatile
     var lutEnabled: Boolean = false
+
+    @Volatile
+    var halationStrength: Float = 0f
 
     @Volatile
     var sensorOrientation: Int = 90
@@ -135,6 +155,7 @@ class GlGyroStabilizerPipeline(
     private var uLutTextureLoc: Int = 0
     private var uLutEnabledLoc: Int = 0
     private var uLutSizeLoc: Int = 0
+    private var uHalationStrengthLoc: Int = 0
 
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(QUAD_COORDS.size * 4)
@@ -187,15 +208,16 @@ class GlGyroStabilizerPipeline(
         }
     }
 
-    fun setLutData(lutData: Lut3DLoader.Lut3DData?) {
+    fun setLutData(lutData: Lut3DLoader.Lut3DData?, halationStrength: Float = 0f) {
         pendingLutData = lutData
         lutEnabled = lutData != null
+        this.halationStrength = if (lutData != null) halationStrength else 0f
         val handler = glHandler ?: return
         handler.post {
             if (eglDisplay != EGL14.EGL_NO_DISPLAY && lutTexId != 0 && lutData != null) {
                 if (EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) {
                     uploadLutTexture(lutData)
-                    Log.i(TAG, "3D LUT caricata in GPU (${lutData.size}^3 -> ${lutData.width}x${lutData.height})")
+                    Log.i(TAG, "3D LUT caricata in GPU (${lutData.size}^3 -> ${lutData.width}x${lutData.height}, halation=${this.halationStrength})")
                 }
             }
         }
@@ -340,6 +362,7 @@ class GlGyroStabilizerPipeline(
         uLutTextureLoc = GLES20.glGetUniformLocation(programId, "sLutTexture")
         uLutEnabledLoc = GLES20.glGetUniformLocation(programId, "uLutEnabled")
         uLutSizeLoc = GLES20.glGetUniformLocation(programId, "uLutSize")
+        uHalationStrengthLoc = GLES20.glGetUniformLocation(programId, "uHalationStrength")
         Matrix.setIdentityM(stabMatrix, 0)
     }
 
@@ -443,6 +466,7 @@ class GlGyroStabilizerPipeline(
         val applyLut = lutEnabled && uploadedLutSize >= 2f
         GLES20.glUniform1f(uLutEnabledLoc, if (applyLut) 1f else 0f)
         GLES20.glUniform1f(uLutSizeLoc, if (uploadedLutSize >= 2f) uploadedLutSize else 33f)
+        GLES20.glUniform1f(uHalationStrengthLoc, if (applyLut) halationStrength else 0f)
 
         val activeStabMatrix = when {
             texSwapsAxes && isPreview -> stabMatrix
