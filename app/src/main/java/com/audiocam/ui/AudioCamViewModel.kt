@@ -28,11 +28,13 @@ import com.audiocam.camera.Camera2VideoController
 import com.audiocam.camera.CameraCapabilities
 import com.audiocam.camera.CameraCapabilitiesInfo
 import com.audiocam.camera.CameraConfig
+import com.audiocam.camera.ColorLutPreset
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
 import com.audiocam.camera.GlGyroStabilizerPipeline
 import com.audiocam.camera.GyroTelemetryTracker
 import com.audiocam.camera.GyroflowGcsvWriter
+import com.audiocam.camera.Lut3DLoader
 import com.audiocam.camera.OrientationLock
 import com.audiocam.camera.RecordingState
 import com.audiocam.camera.StabilizationMode
@@ -102,6 +104,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private var previewSurface: Surface? = null
     private var timerJob: Job? = null
+    private val lutCache = mutableMapOf<ColorLutPreset, Lut3DLoader.Lut3DData>()
 
     init {
         audioEngine.updateMixerConfig(_mixerConfig.value)
@@ -203,17 +206,37 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun needsGlPipeline(config: CameraConfig): Boolean {
+        return config.stabilization == StabilizationMode.ACTION_GYRO_GPU ||
+            config.colorLut != ColorLutPreset.NONE
+    }
+
+    private fun resolveLutData(preset: ColorLutPreset): Lut3DLoader.Lut3DData? {
+        val path = preset.assetPath ?: return null
+        return lutCache.getOrPut(preset) {
+            Lut3DLoader.loadFromAsset(getApplication(), path)
+        }
+    }
+
     private fun openCameraWithCurrentConfig(preview: Surface, config: CameraConfig = _cameraConfig.value) {
         syncGyroTrackerState(config)
         val clearTransientError = {
             _recordingState.update { if (it.errorMessage != null) it.copy(errorMessage = null) else it }
         }
-        if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
+        if (needsGlPipeline(config)) {
+            glPipeline.gyroStabilizationEnabled = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
             glPipeline.horizonLock = config.horizonLock
+            val lutData = try {
+                resolveLutData(config.colorLut)
+            } catch (t: Throwable) {
+                _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
+                null
+            }
+            glPipeline.setLutData(lutData)
             glPipeline.start(
                 previewSurface = preview,
-                width = 1920,
-                height = 1080,
+                width = config.resolution.width,
+                height = config.resolution.height,
                 onReady = { glCamSurface ->
                     cameraController.openCamera(
                         previewSurface = glCamSurface,
@@ -225,6 +248,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
             )
         } else {
+            glPipeline.setLutData(null)
             glPipeline.release()
             cameraController.openCamera(
                 previewSurface = preview,
@@ -285,8 +309,8 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val config = _cameraConfig.value
         val caps = cameraCapabilities.value
         val size = CameraCapabilities.pickBestSize(caps.supportedSizes, config.resolution)
-        val useActionGl = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
-        val hdr10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && !useActionGl
+        val useGlPipeline = needsGlPipeline(config)
+        val hdr10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && !useGlPipeline
 
         val effectiveDeviceDegrees = when (config.orientationLock) {
             OrientationLock.AUTO -> _deviceOrientationDegrees.value
@@ -320,7 +344,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 gyroTracker.setGcsvWriter(gw)
             }
 
-            if (useActionGl) {
+            if (useGlPipeline) {
                 recorder.start()
                 glPipeline.setEncoderSurface(encoderSurface)
                 audioEngine.setPcmSink { pcm, count, tsNs ->
@@ -597,6 +621,31 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setColorLut(preset: ColorLutPreset) {
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) return
+        val current = _cameraConfig.value
+        if (current.colorLut == preset) return
+        val next = if (preset != ColorLutPreset.NONE) {
+            current.copy(colorLut = preset, dynamicRange = DynamicRangeMode.SDR_8BIT)
+        } else {
+            current.copy(colorLut = preset)
+        }
+        val wasGl = needsGlPipeline(current)
+        val willBeGl = needsGlPipeline(next)
+        if (wasGl && willBeGl) {
+            _cameraConfig.value = next
+            val lutData = try {
+                resolveLutData(preset)
+            } catch (t: Throwable) {
+                _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
+                null
+            }
+            glPipeline.setLutData(lutData)
+        } else {
+            reopenSessionWithConfig { next }
+        }
+    }
+
     fun setDynamicRange(mode: DynamicRangeMode) {
         reopenSessionWithConfig {
             if (mode == DynamicRangeMode.HDR_HLG10) {
@@ -609,6 +658,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                     dynamicRange = mode,
                     frameRate = FrameRate.FPS_30,
                     slowMotionHalfSpeed = false,
+                    colorLut = ColorLutPreset.NONE,
                     stabilization = nextStab
                 )
             } else {
@@ -618,18 +668,19 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setStabilization(mode: StabilizationMode) {
-        val wasAction = _cameraConfig.value.stabilization == StabilizationMode.ACTION_GYRO_GPU
-        val willBeAction = mode == StabilizationMode.ACTION_GYRO_GPU
-        if (wasAction != willBeAction) {
-            reopenSessionWithConfig {
-                if (willBeAction) {
-                    it.copy(stabilization = mode, dynamicRange = DynamicRangeMode.SDR_8BIT)
-                } else {
-                    it.copy(stabilization = mode)
-                }
-            }
+        val current = _cameraConfig.value
+        val nextBase = if (mode == StabilizationMode.ACTION_GYRO_GPU) {
+            current.copy(stabilization = mode, dynamicRange = DynamicRangeMode.SDR_8BIT)
         } else {
-            updateLiveCameraConfig { it.copy(stabilization = mode) }
+            current.copy(stabilization = mode)
+        }
+        val wasGl = needsGlPipeline(current)
+        val willBeGl = needsGlPipeline(nextBase)
+        if (wasGl != willBeGl) {
+            reopenSessionWithConfig { nextBase }
+        } else {
+            glPipeline.gyroStabilizationEnabled = mode == StabilizationMode.ACTION_GYRO_GPU
+            updateLiveCameraConfig { nextBase }
         }
     }
 

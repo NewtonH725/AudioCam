@@ -46,11 +46,37 @@ class GlGyroStabilizerPipeline(
 
         private const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
-            precision mediump float;
+            precision highp float;
             varying vec2 vTexCoord;
             uniform samplerExternalOES sTexture;
+            uniform sampler2D sLutTexture;
+            uniform float uLutEnabled;
+            uniform float uLutSize;
+
+            vec3 applyLut3D(vec3 color) {
+                float N = uLutSize;
+                float maxIdx = N - 1.0;
+                vec3 c = clamp(color, 0.0, 1.0);
+                float blueSlice = c.b * maxIdx;
+                float slice0 = floor(blueSlice);
+                float slice1 = min(slice0 + 1.0, maxIdx);
+                float fracB = blueSlice - slice0;
+
+                float uOffset = (c.r * maxIdx + 0.5) / (N * N);
+                float vCoord = (c.g * maxIdx + 0.5) / N;
+
+                float u0 = slice0 / N + uOffset;
+                float u1 = slice1 / N + uOffset;
+
+                vec3 col0 = texture2D(sLutTexture, vec2(u0, vCoord)).rgb;
+                vec3 col1 = texture2D(sLutTexture, vec2(u1, vCoord)).rgb;
+                return mix(col0, col1, fracB);
+            }
+
             void main() {
-                gl_FragColor = texture2D(sTexture, vTexCoord);
+                vec4 src = texture2D(sTexture, vTexCoord);
+                vec3 graded = (uLutEnabled > 0.5) ? applyLut3D(src.rgb) : src.rgb;
+                gl_FragColor = vec4(graded, src.a);
             }
         """
 
@@ -65,6 +91,16 @@ class GlGyroStabilizerPipeline(
     @Volatile
     var horizonLock: Boolean = true
 
+    @Volatile
+    var gyroStabilizationEnabled: Boolean = true
+
+    @Volatile
+    var lutEnabled: Boolean = false
+
+    @Volatile
+    private var pendingLutData: Lut3DLoader.Lut3DData? = null
+    private var uploadedLutSize: Float = 0f
+
     private var glThread: HandlerThread? = null
     private var glHandler: Handler? = null
 
@@ -76,6 +112,7 @@ class GlGyroStabilizerPipeline(
     private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
     private var oesTexId: Int = 0
+    private var lutTexId: Int = 0
     private var surfaceTexture: SurfaceTexture? = null
     var cameraInputSurface: Surface? = null
         private set
@@ -85,6 +122,10 @@ class GlGyroStabilizerPipeline(
     private var aTexCoordLoc: Int = 0
     private var uTexMatrixLoc: Int = 0
     private var uStabMatrixLoc: Int = 0
+    private var uTextureLoc: Int = 0
+    private var uLutTextureLoc: Int = 0
+    private var uLutEnabledLoc: Int = 0
+    private var uLutSizeLoc: Int = 0
 
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(QUAD_COORDS.size * 4)
@@ -128,6 +169,19 @@ class GlGyroStabilizerPipeline(
             } catch (t: Throwable) {
                 Log.e(TAG, "Errore init GL pipeline: ${t.message}", t)
                 onError("Errore GPU stabilizzazione: ${t.message}")
+            }
+        }
+    }
+
+    fun setLutData(lutData: Lut3DLoader.Lut3DData?) {
+        pendingLutData = lutData
+        lutEnabled = lutData != null
+        val handler = glHandler ?: return
+        handler.post {
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY && lutTexId != 0 && lutData != null) {
+                if (EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) {
+                    uploadLutTexture(lutData)
+                }
             }
         }
     }
@@ -207,21 +261,54 @@ class GlGyroStabilizerPipeline(
             "eglMakeCurrent failed"
         }
 
-        val texIds = IntArray(1)
-        GLES20.glGenTextures(1, texIds, 0)
+        val texIds = IntArray(2)
+        GLES20.glGenTextures(2, texIds, 0)
         oesTexId = texIds[0]
+        lutTexId = texIds[1]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        pendingLutData?.let { uploadLutTexture(it) }
+
         programId = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         aPositionLoc = GLES20.glGetAttribLocation(programId, "aPosition")
         aTexCoordLoc = GLES20.glGetAttribLocation(programId, "aTexCoord")
         uTexMatrixLoc = GLES20.glGetUniformLocation(programId, "uTexMatrix")
         uStabMatrixLoc = GLES20.glGetUniformLocation(programId, "uStabMatrix")
+        uTextureLoc = GLES20.glGetUniformLocation(programId, "sTexture")
+        uLutTextureLoc = GLES20.glGetUniformLocation(programId, "sLutTexture")
+        uLutEnabledLoc = GLES20.glGetUniformLocation(programId, "uLutEnabled")
+        uLutSizeLoc = GLES20.glGetUniformLocation(programId, "uLutSize")
         Matrix.setIdentityM(stabMatrix, 0)
+    }
+
+    private fun uploadLutTexture(lutData: Lut3DLoader.Lut3DData) {
+        val buf = ByteBuffer.allocateDirect(lutData.rgbBytes.size).apply {
+            put(lutData.rgbBytes)
+            position(0)
+        }
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+        GLES20.glTexImage2D(
+            GLES20.GL_TEXTURE_2D,
+            0,
+            GLES20.GL_RGB,
+            lutData.width,
+            lutData.height,
+            0,
+            GLES20.GL_RGB,
+            GLES20.GL_UNSIGNED_BYTE,
+            buf
+        )
+        uploadedLutSize = lutData.size.toFloat()
     }
 
     private fun drawFrame(st: SurfaceTexture) {
@@ -233,14 +320,18 @@ class GlGyroStabilizerPipeline(
             return
         }
 
-        val cropZoom = if (horizonLock) 1.26f else 1.18f
-        GyroStabilizerState.computeStabilizationMatrix(
-            corrYawRad = stabilizerState.corrYaw,
-            corrPitchRad = stabilizerState.corrPitch,
-            corrRollRad = stabilizerState.corrRoll,
-            cropZoom = cropZoom,
-            outMatrix = stabMatrix
-        )
+        if (gyroStabilizationEnabled) {
+            val cropZoom = if (horizonLock) 1.26f else 1.18f
+            GyroStabilizerState.computeStabilizationMatrix(
+                corrYawRad = stabilizerState.corrYaw,
+                corrPitchRad = stabilizerState.corrPitch,
+                corrRollRad = stabilizerState.corrRoll,
+                cropZoom = cropZoom,
+                outMatrix = stabMatrix
+            )
+        } else {
+            Matrix.setIdentityM(stabMatrix, 0)
+        }
 
         if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
             drawToSurface(previewEglSurface, presentationTimeNs = null)
@@ -259,6 +350,15 @@ class GlGyroStabilizerPipeline(
         GLES20.glUseProgram(programId)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
+        GLES20.glUniform1i(uTextureLoc, 0)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+        GLES20.glUniform1i(uLutTextureLoc, 1)
+
+        val applyLut = lutEnabled && uploadedLutSize >= 2f
+        GLES20.glUniform1f(uLutEnabledLoc, if (applyLut) 1f else 0f)
+        GLES20.glUniform1f(uLutSizeLoc, if (uploadedLutSize >= 2f) uploadedLutSize else 33f)
 
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES20.glUniformMatrix4fv(uStabMatrixLoc, 1, false, stabMatrix, 0)
@@ -314,6 +414,7 @@ class GlGyroStabilizerPipeline(
             EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
             if (programId != 0) GLES20.glDeleteProgram(programId)
             if (oesTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexId), 0)
+            if (lutTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(lutTexId), 0)
             if (encoderEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
             if (previewEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
             if (pbufferSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, pbufferSurface)
@@ -323,6 +424,8 @@ class GlGyroStabilizerPipeline(
         }
         programId = 0
         oesTexId = 0
+        lutTexId = 0
+        uploadedLutSize = 0f
         encoderEglSurface = EGL14.EGL_NO_SURFACE
         previewEglSurface = EGL14.EGL_NO_SURFACE
         pbufferSurface = EGL14.EGL_NO_SURFACE

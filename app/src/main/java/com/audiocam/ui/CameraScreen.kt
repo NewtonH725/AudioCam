@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.audiocam.audio.AudioRoutingStatus
+import com.audiocam.camera.ColorLutPreset
 import com.audiocam.camera.DynamicRangeMode
 import com.audiocam.camera.FrameRate
 import com.audiocam.camera.OrientationLock
@@ -132,6 +133,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
 
     var showMixer by remember { mutableStateOf(true) }
     var showWb by remember { mutableStateOf(false) }
+    var showLut by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showDiag by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
@@ -221,7 +223,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
             }
         }
 
-        // Barra superiore compatta (~30% ridotta)
+        // Barra superiore compatta: Info video (SX), tasto LUT (CENTRO), controlli rapidi (DX)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -230,13 +232,11 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 .align(Alignment.TopCenter),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier.fillMaxWidth()
             ) {
                 val effectiveFps = if (cameraConfig.frameRate == FrameRate.FPS_60 && caps.supports60Fps) 60 else 30
-                val isHdr = cameraConfig.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10
+                val isHdr = cameraConfig.dynamicRange == DynamicRangeMode.HDR_HLG10 && caps.supportsHlg10 && cameraConfig.colorLut == ColorLutPreset.NONE
                 val isLandscapeClip = when (cameraConfig.orientationLock) {
                     OrientationLock.LANDSCAPE -> true
                     OrientationLock.PORTRAIT -> false
@@ -251,31 +251,32 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 // Info video pulite sullo sfondo nero (stile Android Camera, senza pillole)
                 Row(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .clickable(enabled = !recording.isRecording) { showSettings = true }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (cameraConfig.slowMotionHalfSpeed) {
-                            "${cameraConfig.resolution.label} · SLOW-MO 0.5x"
+                            "${cameraConfig.resolution.label} 0.5x"
                         } else {
                             "${cameraConfig.resolution.label} ${effectiveFps}fps"
                         },
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = if (cameraConfig.slowMotionHalfSpeed) FontWeight.Bold else FontWeight.SemiBold,
                         color = if (cameraConfig.slowMotionHalfSpeed) Color(0xFFFFD54F) else Color.White
                     )
                     Text(
                         text = if (isHdr) "HLG10" else "SDR8",
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isHdr) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.72f)
                     )
                     if (stabLabel != null) {
                         Text(
                             text = stabLabel,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (cameraConfig.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
                                 MaterialTheme.colorScheme.secondary
@@ -286,22 +287,58 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     }
                     Text(
                         text = if (isLandscapeClip) "16:9" else "9:16",
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White.copy(alpha = 0.72f)
                     )
                     if (recording.isRecording) {
                         Text(
                             text = "● ${formatDuration(recording.durationMs)}",
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
 
+                // Tasto LUT centrato nella barra superiore nello spazio nero
+                val lutActive = cameraConfig.colorLut != ColorLutPreset.NONE
+                val lutPillBg by animateColorAsState(
+                    targetValue = when {
+                        lutActive -> Color(0xFF80CBC4).copy(alpha = 0.26f)
+                        showLut -> Color.White.copy(alpha = 0.16f)
+                        else -> Color.Transparent
+                    },
+                    animationSpec = effectsSpring,
+                    label = "lutTopBg"
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(lutPillBg)
+                        .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showLut = !showLut
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (lutActive) "LUT · ${cameraConfig.colorLut.label}" else "LUT",
+                        fontSize = 12.sp,
+                        fontWeight = if (lutActive || showLut) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = when {
+                            recording.isRecording && !lutActive -> Color.White.copy(alpha = 0.35f)
+                            lutActive -> Color(0xFF80CBC4)
+                            else -> Color.White
+                        }
+                    )
+                }
+
                 // Icone in alto a destra senza sfondo circolare (stile Android Camera)
                 Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -346,6 +383,51 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                             tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.88f),
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showLut && !recording.isRecording, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ColorLutPreset.entries.forEach { preset ->
+                        val selected = cameraConfig.colorLut == preset
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+                            animationSpec = effectsSpring,
+                            label = "lutItemBg"
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (selected) Color.White else Color.White.copy(alpha = 0.62f),
+                            animationSpec = effectsSpring,
+                            label = "lutItemText"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(pillBg)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setColorLut(preset)
+                                    showLut = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset.label,
+                                fontSize = if (selected) 13.sp else 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = textColor
+                            )
+                        }
                     }
                 }
             }

@@ -294,7 +294,8 @@ class Camera2VideoController(context: Context) {
         val useHlg10 = config.dynamicRange == DynamicRangeMode.HDR_HLG10 &&
             caps.supportsHlg10 &&
             targetFps <= 30 &&
-            config.stabilization != StabilizationMode.ACTION_GYRO_GPU
+            config.stabilization != StabilizationMode.ACTION_GYRO_GPU &&
+            config.colorLut == ColorLutPreset.NONE
         val profile = if (useHlg10) DynamicRangeProfiles.HLG10 else DynamicRangeProfiles.STANDARD
 
         try {

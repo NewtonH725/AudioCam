@@ -50,6 +50,11 @@ enum class OrientationLock(val label: String) {
     LANDSCAPE("Orizzontale")
 }
 
+enum class ColorLutPreset(val label: String, val assetPath: String?) {
+    NONE("Off", null),
+    FUJIFILM_ETERNA("Eterna", "luts/fujifilm_eterna.cube")
+}
+
 data class CameraConfig(
     val useFrontCamera: Boolean = false,
     val resolution: VideoResolution = VideoResolution.UHD_4K,
@@ -63,6 +68,7 @@ data class CameraConfig(
     val showGrid: Boolean = false,
     val showFocalLengthMm: Boolean = false,
     val slowMotionHalfSpeed: Boolean = false,
+    val colorLut: ColorLutPreset = ColorLutPreset.NONE,
     val horizonLock: Boolean = true,
     val saveGyroGcsv: Boolean = true,
     val whiteBalance: WhiteBalanceConfig = WhiteBalanceConfig()
