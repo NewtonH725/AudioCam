@@ -17,7 +17,9 @@ import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 /**
  * Controller Camera2 per Pixel 9 Pro XL:
@@ -249,13 +251,38 @@ class Camera2VideoController(context: Context) {
 
     fun close() {
         cameraHandler.post {
-            cancelPendingRetry()
-            openGeneration += 1L
-            closeSessionOnly()
-            closeCameraOnly()
-            previewSurface = null
-            recordSurface = null
+            closeInternal()
         }
+    }
+
+    fun closeSync(timeoutMs: Long = 800L) {
+        if (Thread.currentThread() === cameraThread) {
+            closeInternal()
+            return
+        }
+        val latch = CountDownLatch(1)
+        if (cameraHandler.post {
+                try {
+                    closeInternal()
+                } finally {
+                    latch.countDown()
+                }
+            }
+        ) {
+            try {
+                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun closeInternal() {
+        cancelPendingRetry()
+        openGeneration += 1L
+        closeSessionOnly()
+        closeCameraOnly()
+        previewSurface = null
+        recordSurface = null
     }
 
     fun release() {

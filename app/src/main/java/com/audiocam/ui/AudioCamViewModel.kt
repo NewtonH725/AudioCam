@@ -3,6 +3,7 @@ package com.audiocam.ui
 import android.app.Application
 import android.content.ContentUris
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -66,6 +67,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     private val mixerPrefs = application.getSharedPreferences(PREFS_MIXER, android.content.Context.MODE_PRIVATE)
 
     private val audioManager = application.getSystemService(AudioManager::class.java)
+    private val cameraManager = application.getSystemService(CameraManager::class.java)
     private val deviceMonitor = AudioDeviceMonitor(application)
     private val usbUacInspector = UsbUacInspector(application)
     private val usbUacSource = UsbUacCaptureSource(application)
@@ -104,6 +106,10 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
 
     private var previewSurface: Surface? = null
     private var timerJob: Job? = null
+    private var openJob: Job? = null
+    private var recordingUsedGlPipeline: Boolean = false
+    private var cameraSessionActive: Boolean = false
+    private var pendingCloseAfterFinalize: Boolean = false
     private val lutCache = mutableMapOf<ColorLutPreset, Lut3DLoader.Lut3DData>()
 
     init {
@@ -129,6 +135,7 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppForeground() {
+        pendingCloseAfterFinalize = false
         deviceMonitor.start()
         audioEngine.start()
         syncGyroTrackerState(_cameraConfig.value)
@@ -136,17 +143,25 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
             loadLatestSavedClip()
         }
         val surface = previewSurface
-        if (surface != null && surface.isValid && !_recordingState.value.isRecording && !_recordingState.value.isFinalizing) {
+        if (surface != null && surface.isValid && !cameraSessionActive &&
+            !_recordingState.value.isRecording && !_recordingState.value.isFinalizing
+        ) {
             openCameraWithCurrentConfig(surface)
         }
     }
 
     fun onAppBackground() {
-        if (_recordingState.value.isRecording) {
-            stopRecording()
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) {
+            pendingCloseAfterFinalize = true
+            if (_recordingState.value.isRecording) {
+                stopRecording()
+            }
+        } else {
+            openJob?.cancel()
+            cameraSessionActive = false
+            cameraController.close()
+            glPipeline.release()
         }
-        cameraController.close()
-        glPipeline.release()
         gyroTracker.stop()
         audioEngine.stop()
         deviceMonitor.stop()
@@ -183,17 +198,29 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onPreviewSurfaceAvailable(surface: Surface) {
+        if (surface === previewSurface && cameraSessionActive &&
+            glPipeline.isRunning() == needsGlPipeline(_cameraConfig.value)
+        ) {
+            return
+        }
         previewSurface = surface
+        pendingCloseAfterFinalize = false
         openCameraWithCurrentConfig(surface)
     }
 
     fun onPreviewSurfaceDestroyed() {
-        if (_recordingState.value.isRecording) {
-            stopRecording()
-        }
         previewSurface = null
-        cameraController.close()
-        glPipeline.release()
+        if (_recordingState.value.isRecording || _recordingState.value.isFinalizing) {
+            pendingCloseAfterFinalize = true
+            if (_recordingState.value.isRecording) {
+                stopRecording()
+            }
+        } else {
+            openJob?.cancel()
+            cameraSessionActive = false
+            cameraController.close()
+            glPipeline.release()
+        }
     }
 
     fun toggleRecording() {
@@ -224,45 +251,62 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         val clearTransientError = {
             _recordingState.update { if (it.errorMessage != null) it.copy(errorMessage = null) else it }
         }
-        if (needsGlPipeline(config)) {
-            cameraController.close()
-            glPipeline.gyroStabilizationEnabled = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
-            glPipeline.horizonLock = config.horizonLock
-            glPipeline.isFrontCamera = config.useFrontCamera
-            glPipeline.sensorOrientation = if (config.useFrontCamera) 270 else 90
-            val lutData = try {
-                resolveLutData(config.colorLut)
-            } catch (t: Throwable) {
-                _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
-                null
+        openJob?.cancel()
+        openJob = viewModelScope.launch(Dispatchers.Default) {
+            cameraController.closeSync()
+            if (!preview.isValid || pendingCloseAfterFinalize) return@launch
+
+            val targetCaps = CameraCapabilities.findCameraId(cameraManager, config.useFrontCamera)?.let { camId ->
+                CameraCapabilities.query(cameraManager, camId)
             }
-            glPipeline.setLutData(lutData)
-            glPipeline.start(
-                previewSurface = preview,
-                width = config.resolution.width,
-                height = config.resolution.height,
-                onReady = { glCamSurface ->
-                    cameraController.openCamera(
-                        previewSurface = glCamSurface,
-                        config = config,
-                        onReady = {
-                            glPipeline.sensorOrientation = cameraCapabilities.value.sensorOrientation
-                            clearTransientError()
-                        },
-                        onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
-                    )
-                },
-                onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
-            )
-        } else {
-            glPipeline.setLutData(null)
-            glPipeline.release()
-            cameraController.openCamera(
-                previewSurface = preview,
-                config = config,
-                onReady = clearTransientError,
-                onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
-            )
+            val streamSize = if (targetCaps != null) {
+                CameraCapabilities.pickBestSize(targetCaps.supportedSizes, config.resolution)
+            } else {
+                config.resolution.toSize()
+            }
+            val sensorOri = targetCaps?.sensorOrientation ?: if (config.useFrontCamera) 270 else 90
+
+            if (needsGlPipeline(config)) {
+                glPipeline.gyroStabilizationEnabled = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
+                glPipeline.horizonLock = config.horizonLock
+                glPipeline.isFrontCamera = config.useFrontCamera
+                glPipeline.sensorOrientation = sensorOri
+                val lutData = try {
+                    resolveLutData(config.colorLut)
+                } catch (t: Throwable) {
+                    _recordingState.update { it.copy(errorMessage = "Errore caricamento LUT: ${t.message}") }
+                    null
+                }
+                glPipeline.setLutData(lutData)
+                glPipeline.start(
+                    previewSurface = preview,
+                    width = streamSize.width,
+                    height = streamSize.height,
+                    onReady = { glCamSurface ->
+                        cameraSessionActive = true
+                        cameraController.openCamera(
+                            previewSurface = glCamSurface,
+                            config = config,
+                            onReady = {
+                                glPipeline.sensorOrientation = cameraCapabilities.value.sensorOrientation
+                                clearTransientError()
+                            },
+                            onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+                        )
+                    },
+                    onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+                )
+            } else {
+                glPipeline.setLutData(null)
+                glPipeline.release()
+                cameraSessionActive = true
+                cameraController.openCamera(
+                    previewSurface = preview,
+                    config = config,
+                    onReady = clearTransientError,
+                    onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
+                )
+            }
         }
     }
 
@@ -340,8 +384,11 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                 slowMotionScale = if (config.slowMotionHalfSpeed) 2 else 1
             )
             mediaRecorder = recorder
+            recordingUsedGlPipeline = useGlPipeline
             requestExclusiveAudioFocus()
-            _recordingState.value = RecordingState(isRecording = true, durationMs = 0L)
+            _recordingState.update {
+                it.copy(isRecording = true, isFinalizing = false, durationMs = 0L, errorMessage = null)
+            }
 
             if (config.saveGyroGcsv && recorder.outputFileName != null) {
                 val gw = GyroflowGcsvWriter(getApplication())
@@ -415,30 +462,42 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         _recordingState.update { it.copy(isRecording = false, isFinalizing = true) }
 
         val config = _cameraConfig.value
-        if (config.stabilization == StabilizationMode.ACTION_GYRO_GPU) {
-            glPipeline.setEncoderSurface(null)
-        } else {
-            previewSurface?.let { preview ->
-                if (preview.isValid) {
+        val usedGl = recordingUsedGlPipeline
+        recordingUsedGlPipeline = false
+
+        viewModelScope.launch(Dispatchers.IO) {
+            if (usedGl) {
+                glPipeline.clearEncoderSurfaceSync()
+            } else {
+                val preview = previewSurface
+                if (preview != null && preview.isValid && !pendingCloseAfterFinalize) {
                     cameraController.openCamera(
                         previewSurface = preview,
                         config = config,
                         recordSurface = null
                     )
                 }
+                delay(120)
             }
-        }
-
-        viewModelScope.launch(Dispatchers.IO) {
-            delay(120)
             val savedClip = recorder?.stopAndRelease()
             gw?.close()
+            if (pendingCloseAfterFinalize) {
+                pendingCloseAfterFinalize = false
+                cameraSessionActive = false
+                cameraController.close()
+                glPipeline.release()
+            }
             _recordingState.update {
                 it.copy(
                     isRecording = false,
                     isFinalizing = false,
                     lastSavedFileName = savedClip?.fileName ?: it.lastSavedFileName,
-                    lastSavedUri = savedClip?.uri ?: it.lastSavedUri
+                    lastSavedUri = savedClip?.uri ?: it.lastSavedUri,
+                    errorMessage = if (savedClip == null && recorder != null) {
+                        "Registrazione non salvata (nessun frame valido)."
+                    } else {
+                        it.errorMessage
+                    }
                 )
             }
             if (savedClip != null) {

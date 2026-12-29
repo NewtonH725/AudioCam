@@ -32,4 +32,17 @@ class CameraCapabilitiesTest {
         assertEquals(270, CameraCapabilities.computeOrientationHint(270, 0, isFront = true))
         assertEquals(0, CameraCapabilities.computeOrientationHint(270, 270, isFront = true))
     }
+
+    @Test
+    fun pickBestSizePairs_prefers16by9OverLarger4by3() {
+        val sizes = listOf(
+            3264 to 2448, // 4:3 (7.99M px)
+            1920 to 1080, // 16:9 (2.07M px)
+            1600 to 1200  // 4:3
+        )
+        assertEquals(1920 to 1080, CameraCapabilities.pickBestSizePairs(sizes, 3840, 2160))
+
+        val with4k = sizes + (3840 to 2160)
+        assertEquals(3840 to 2160, CameraCapabilities.pickBestSizePairs(with4k, 3840, 2160))
+    }
 }

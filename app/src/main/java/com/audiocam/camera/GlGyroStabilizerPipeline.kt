@@ -17,6 +17,9 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * Pipeline OpenGL ES per Action (OIS + Gyro GPU) con Horizon Lock:
@@ -142,8 +145,8 @@ class GlGyroStabilizerPipeline(
 
     private val texMatrix = FloatArray(16)
     private val stabMatrix = FloatArray(16)
-    private val encoderRotMatrix = FloatArray(16)
-    private val encoderCombinedMatrix = FloatArray(16)
+    private val auxRotMatrix = FloatArray(16)
+    private val combinedMatrix = FloatArray(16)
     private val surfaceSize = IntArray(2)
     private var loggedFirstFrame = false
     private var loggedPreviewSize = false
@@ -198,18 +201,56 @@ class GlGyroStabilizerPipeline(
         }
     }
 
+    fun isRunning(): Boolean = active && glThread != null
+
     fun setEncoderSurface(encoderSurface: Surface?) {
         val handler = glHandler ?: return
         handler.post {
-            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-                EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
-                encoderEglSurface = EGL14.EGL_NO_SURFACE
-            }
+            destroyEncoderSurfaceInternal()
             if (encoderSurface != null && encoderSurface.isValid && eglDisplay != EGL14.EGL_NO_DISPLAY) {
                 val attribs = intArrayOf(EGL14.EGL_NONE)
-                encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, encoderSurface, attribs, 0)
+                val surf = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, encoderSurface, attribs, 0)
+                if (surf == EGL14.EGL_NO_SURFACE) {
+                    Log.e(TAG, "eglCreateWindowSurface(encoder) fallita: err=0x${Integer.toHexString(EGL14.eglGetError())}")
+                } else {
+                    encoderEglSurface = surf
+                    loggedEncoderSize = false
+                }
             }
         }
+    }
+
+    fun clearEncoderSurfaceSync(timeoutMs: Long = 1000L) {
+        val handler = glHandler ?: return
+        val thread = glThread ?: return
+        if (Thread.currentThread() === thread) {
+            destroyEncoderSurfaceInternal()
+            return
+        }
+        val latch = CountDownLatch(1)
+        if (handler.post {
+                try {
+                    destroyEncoderSurfaceInternal()
+                } finally {
+                    latch.countDown()
+                }
+            }
+        ) {
+            try {
+                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun destroyEncoderSurfaceInternal() {
+        if (encoderEglSurface != EGL14.EGL_NO_SURFACE && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            if (pbufferSurface != EGL14.EGL_NO_SURFACE && eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+            }
+            EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
+        }
+        encoderEglSurface = EGL14.EGL_NO_SURFACE
     }
 
     fun release() {
@@ -345,39 +386,39 @@ class GlGyroStabilizerPipeline(
             Matrix.setIdentityM(stabMatrix, 0)
         }
 
+        val texSwapsAxes = abs(texMatrix[1]) > 0.5f || abs(texMatrix[4]) > 0.5f
         if (!loggedFirstFrame) {
             loggedFirstFrame = true
             Log.i(
                 TAG,
-                "First GL frame texMatrix=[${texMatrix[0]}, ${texMatrix[1]}, ${texMatrix[4]}, ${texMatrix[5]}, tx=${texMatrix[12]}, ty=${texMatrix[13]}] sensorOri=$sensorOrientation front=$isFrontCamera"
+                "First GL frame texMatrix=[${texMatrix[0]}, ${texMatrix[1]}, ${texMatrix[4]}, ${texMatrix[5]}, tx=${texMatrix[12]}, ty=${texMatrix[13]}] swapsAxes=$texSwapsAxes sensorOri=$sensorOrientation front=$isFrontCamera"
             )
         }
 
         if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-            drawToSurface(previewEglSurface, presentationTimeNs = null, isPreview = true)
+            drawToSurface(previewEglSurface, presentationTimeNs = null, isPreview = true, texSwapsAxes = texSwapsAxes)
         }
         if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-            drawToSurface(encoderEglSurface, presentationTimeNs = st.timestamp, isPreview = false)
+            drawToSurface(encoderEglSurface, presentationTimeNs = st.timestamp, isPreview = false, texSwapsAxes = texSwapsAxes)
         }
     }
 
     /**
-     * Su Android Camera2, `SurfaceTexture.getTransformMatrix(texMatrix)` incorpora già la rotazione
-     * del sensore (es. +90° posteriore -> orientamento portrait 9:16).
-     * - Sulla PREVIEW (SurfaceView 1080x1920 portrait): nessuna rotazione extra, così l'immagine è
-     *   già dritta 1:1 senza deformazioni.
-     * - Sull'ENCODER (MediaCodec 3840x2160 landscape): applichiamo `-sensorOrientation` per
-     *   annullare la rotazione di `texMatrix` e scrivere un buffer landscape 1:1 identico a Camera2
-     *   diretto, che `MediaMuxer.setOrientationHint(...)` orienta correttamente sia in Portrait che in Landscape.
+     * Ruota le coordinate UV attorno al centro (0.5, 0.5).
      */
-    private fun computeEncoderDeRotateMatrix(out: FloatArray) {
+    private fun computeRotationAroundCenter(angleDeg: Float, out: FloatArray) {
         Matrix.setIdentityM(out, 0)
         Matrix.translateM(out, 0, 0.5f, 0.5f, 0f)
-        Matrix.rotateM(out, 0, -sensorOrientation.toFloat(), 0f, 0f, 1f)
+        Matrix.rotateM(out, 0, angleDeg, 0f, 0f, 1f)
         Matrix.translateM(out, 0, -0.5f, -0.5f, 0f)
     }
 
-    private fun drawToSurface(surface: EGLSurface, presentationTimeNs: Long?, isPreview: Boolean) {
+    private fun drawToSurface(
+        surface: EGLSurface,
+        presentationTimeNs: Long?,
+        isPreview: Boolean,
+        texSwapsAxes: Boolean
+    ) {
         if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_WIDTH, surfaceSize, 0)
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_HEIGHT, surfaceSize, 1)
@@ -403,12 +444,19 @@ class GlGyroStabilizerPipeline(
         GLES20.glUniform1f(uLutEnabledLoc, if (applyLut) 1f else 0f)
         GLES20.glUniform1f(uLutSizeLoc, if (uploadedLutSize >= 2f) uploadedLutSize else 33f)
 
-        val activeStabMatrix = if (isPreview) {
-            stabMatrix
-        } else {
-            computeEncoderDeRotateMatrix(encoderRotMatrix)
-            Matrix.multiplyMM(encoderCombinedMatrix, 0, stabMatrix, 0, encoderRotMatrix, 0)
-            encoderCombinedMatrix
+        val activeStabMatrix = when {
+            texSwapsAxes && isPreview -> stabMatrix
+            texSwapsAxes && !isPreview -> {
+                computeRotationAroundCenter(-sensorOrientation.toFloat(), auxRotMatrix)
+                Matrix.multiplyMM(combinedMatrix, 0, stabMatrix, 0, auxRotMatrix, 0)
+                combinedMatrix
+            }
+            !texSwapsAxes && isPreview -> {
+                computeRotationAroundCenter(sensorOrientation.toFloat(), auxRotMatrix)
+                Matrix.multiplyMM(combinedMatrix, 0, stabMatrix, 0, auxRotMatrix, 0)
+                combinedMatrix
+            }
+            else -> stabMatrix
         }
 
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
@@ -437,6 +485,11 @@ class GlGyroStabilizerPipeline(
         GLES20.glAttachShader(prog, vs)
         GLES20.glAttachShader(prog, fs)
         GLES20.glLinkProgram(prog)
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            Log.e(TAG, "Program link error: ${GLES20.glGetProgramInfoLog(prog)}")
+        }
         GLES20.glDeleteShader(vs)
         GLES20.glDeleteShader(fs)
         return prog
@@ -446,6 +499,11 @@ class GlGyroStabilizerPipeline(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val compileStatus = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compileStatus, 0)
+        if (compileStatus[0] == 0) {
+            Log.e(TAG, "Shader compile error (type=$type): ${GLES20.glGetShaderInfoLog(shader)}")
+        }
         return shader
     }
 

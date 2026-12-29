@@ -1,5 +1,6 @@
 package com.audiocam.camera
 
+import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -7,6 +8,7 @@ import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.MediaRecorder
 import android.util.Range
 import android.util.Size
+import kotlin.math.abs
 
 /**
  * Interroga CameraCharacteristics per scoprire le capacita reali del Pixel 9 Pro XL
@@ -57,7 +59,15 @@ object CameraCapabilities {
         val maxZoom = zoomRange?.upper ?: 1.0f
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
+        val recorderSizes = map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
+        val textureSizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList() ?: emptyList()
+        val sizes = if (recorderSizes.isNotEmpty() && textureSizes.isNotEmpty()) {
+            val texSet = textureSizes.map { it.width to it.height }.toSet()
+            val common = recorderSizes.filter { (it.width to it.height) in texSet }
+            common.ifEmpty { recorderSizes }
+        } else {
+            recorderSizes
+        }
         val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         val aeRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
@@ -86,14 +96,30 @@ object CameraCapabilities {
     }
 
     fun pickBestSize(supportedSizes: List<Size>, desired: VideoResolution): Size {
-        val exact = supportedSizes.firstOrNull {
-            it.width == desired.width && it.height == desired.height
-        }
+        val pairs = supportedSizes.map { it.width to it.height }
+        val best = pickBestSizePairs(pairs, desired.width, desired.height)
+        return Size(best.first, best.second)
+    }
+
+    fun pickBestSizePairs(
+        supportedSizes: List<Pair<Int, Int>>,
+        desiredW: Int,
+        desiredH: Int
+    ): Pair<Int, Int> {
+        val exact = supportedSizes.firstOrNull { (w, h) -> w == desiredW && h == desiredH }
         if (exact != null) return exact
+
+        val aspect169 = supportedSizes.filter { (w, h) ->
+            h > 0 && abs(w.toFloat() / h - 16f / 9f) < 0.03f && w <= desiredW && h <= desiredH
+        }
+        if (aspect169.isNotEmpty()) {
+            return aspect169.maxBy { (w, h) -> w * h }
+        }
+
         return supportedSizes
-            .filter { it.width <= desired.width && it.height <= desired.height }
-            .maxByOrNull { it.width * it.height }
-            ?: desired.toSize()
+            .filter { (w, h) -> w <= desiredW && h <= desiredH }
+            .maxByOrNull { (w, h) -> w * h }
+            ?: (desiredW to desiredH)
     }
 
     fun pickBestFpsRange(supportedRanges: List<Range<Int>>, targetFps: Int): Range<Int> {

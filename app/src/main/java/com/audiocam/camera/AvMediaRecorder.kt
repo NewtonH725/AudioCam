@@ -23,6 +23,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -36,7 +37,7 @@ class AvMediaRecorder(private val context: Context) {
         private const val AUDIO_SAMPLE_RATE = DualAudioCaptureEngine.SAMPLE_RATE
         private const val AUDIO_CHANNELS = 2
         private const val AUDIO_BITRATE = 256_000
-        private const val MAX_DRAIN_IDLE_TICKS = 60
+        private const val MAX_DRAIN_IDLE_TICKS = 150
     }
 
     data class SavedClip(val fileName: String, val uri: Uri)
@@ -55,11 +56,14 @@ class AvMediaRecorder(private val context: Context) {
         private set
 
     private val running = AtomicBoolean(false)
+    private val audioEosQueued = AtomicBoolean(false)
     private val muxerLock = Any()
     private var muxerStartedLatch = CountDownLatch(1)
     private var videoTrackIndex = -1
     private var audioTrackIndex = -1
     private var muxerStarted = false
+    private val videoFramesWritten = AtomicInteger(0)
+    private val audioFramesWritten = AtomicInteger(0)
 
     private val baseTimeNs = AtomicLong(-1L)
     private val firstVideoPtsUs = AtomicLong(-1L)
@@ -164,6 +168,9 @@ class AvMediaRecorder(private val context: Context) {
         videoTrackIndex = -1
         audioTrackIndex = -1
         muxerStarted = false
+        videoFramesWritten.set(0)
+        audioFramesWritten.set(0)
+        audioEosQueued.set(false)
         muxerStartedLatch = CountDownLatch(1)
         audioQueue.clear()
         running.set(true)
@@ -195,11 +202,24 @@ class AvMediaRecorder(private val context: Context) {
                 videoEncoder?.signalEndOfInputStream()
             } catch (_: Throwable) {
             }
-            muxerStartedLatch.countDown()
 
-            listOfNotNull(audioFeedThread, videoDrainThread, audioDrainThread).forEach { t ->
+            try {
+                audioFeedThread?.join(2500)
+            } catch (_: InterruptedException) {
+            }
+
+            // Se uno dei due encoder non ha ancora emesso INFO_OUTPUT_FORMAT_CHANGED, sblocca i thread drain
+            if (!muxerStarted) {
                 try {
-                    t.join(1500)
+                    muxerStartedLatch.await(1500, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                }
+                muxerStartedLatch.countDown()
+            }
+
+            listOfNotNull(videoDrainThread, audioDrainThread).forEach { t ->
+                try {
+                    t.join(5000)
                 } catch (_: InterruptedException) {
                 }
             }
@@ -214,14 +234,18 @@ class AvMediaRecorder(private val context: Context) {
         audioEncoder = null
 
         var didStartMuxer = false
+        var muxerStoppedCleanly = false
+        val vFrames = videoFramesWritten.get()
+        val aFrames = audioFramesWritten.get()
         synchronized(muxerLock) {
             didStartMuxer = muxerStarted
-            try {
-                if (muxerStarted) {
+            if (muxerStarted && vFrames > 0) {
+                try {
                     muxer?.stop()
+                    muxerStoppedCleanly = true
+                } catch (t: Throwable) {
+                    Log.w(TAG, "muxer.stop warning: ${t.message}")
                 }
-            } catch (t: Throwable) {
-                Log.w(TAG, "muxer.stop warning: ${t.message}")
             }
             try {
                 muxer?.release()
@@ -230,6 +254,7 @@ class AvMediaRecorder(private val context: Context) {
             muxer = null
             muxerStarted = false
         }
+        Log.i(TAG, "stopAndRelease: started=$didStartMuxer cleanly=$muxerStoppedCleanly videoFrames=$vFrames audioFrames=$aFrames")
 
         try {
             inputSurface?.release()
@@ -245,14 +270,17 @@ class AvMediaRecorder(private val context: Context) {
 
         var savedClip: SavedClip? = null
         outputUri?.let { uri ->
-            if (didStartMuxer && !outputFileName.isNullOrBlank()) {
+            if (muxerStoppedCleanly && vFrames >= 2 && !outputFileName.isNullOrBlank()) {
                 val doneValues = ContentValues().apply {
                     put(MediaStore.Video.Media.IS_PENDING, 0)
                 }
                 context.contentResolver.update(uri, doneValues, null, null)
                 savedClip = SavedClip(outputFileName!!, uri)
             } else {
-                context.contentResolver.delete(uri, null, null)
+                try {
+                    context.contentResolver.delete(uri, null, null)
+                } catch (_: Throwable) {
+                }
                 outputFileName = null
             }
         }
@@ -278,17 +306,13 @@ class AvMediaRecorder(private val context: Context) {
                 var offset = 0
                 while (offset < totalSize) {
                     val inputIndex = encoder.dequeueInputBuffer(10_000)
-                    if (inputIndex < 0) break
+                    if (inputIndex < 0) continue
                     val buf = encoder.getInputBuffer(inputIndex) ?: break
                     buf.clear()
                     val toWrite = minOf(totalSize - offset, buf.remaining()) and 0x7FFFFFFC
                     if (toWrite <= 0) break
                     buf.put(pcmBytes, offset, toWrite)
-                    val ptsUs = if (slowMotionScale > 1) {
-                        (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
-                    } else {
-                        chunk.ptsUs
-                    }
+                    val ptsUs = (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
                     encoder.queueInputBuffer(inputIndex, 0, toWrite, ptsUs, 0)
                     totalAudioOutputFrames += (toWrite / 4).toLong()
                     offset += toWrite
@@ -297,11 +321,7 @@ class AvMediaRecorder(private val context: Context) {
         }
         val inputIndex = encoder.dequeueInputBuffer(50_000)
         if (inputIndex >= 0) {
-            val eosPts = if (slowMotionScale > 1) {
-                (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
-            } else {
-                ((SystemClock.elapsedRealtimeNanos() - baseTimeNs.get()) / 1000L).coerceAtLeast(0L)
-            }
+            val eosPts = (totalAudioOutputFrames * 1_000_000L) / AUDIO_SAMPLE_RATE
             encoder.queueInputBuffer(
                 inputIndex,
                 0,
@@ -309,6 +329,7 @@ class AvMediaRecorder(private val context: Context) {
                 eosPts,
                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
             )
+            audioEosQueued.set(true)
         }
     }
 
@@ -322,7 +343,7 @@ class AvMediaRecorder(private val context: Context) {
                     if (!running.get()) {
                         idleTicksAfterStop++
                         if (idleTicksAfterStop >= MAX_DRAIN_IDLE_TICKS) break
-                        if (!isVideo && audioQueue.isEmpty() && idleTicksAfterStop >= 5) break
+                        if (!isVideo && audioEosQueued.get() && audioQueue.isEmpty() && idleTicksAfterStop >= 25) break
                     }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -356,7 +377,7 @@ class AvMediaRecorder(private val context: Context) {
                             lastAudioPtsUs = info.presentationTimeUs
                         }
                         if (!muxerStarted) {
-                            muxerStartedLatch.await(2, TimeUnit.SECONDS)
+                            muxerStartedLatch.await(3, TimeUnit.SECONDS)
                         }
                         synchronized(muxerLock) {
                             if (muxerStarted) {
@@ -365,6 +386,11 @@ class AvMediaRecorder(private val context: Context) {
                                 encodedData.limit(info.offset + info.size)
                                 try {
                                     muxer?.writeSampleData(track, encodedData, info)
+                                    if (isVideo) {
+                                        videoFramesWritten.incrementAndGet()
+                                    } else {
+                                        audioFramesWritten.incrementAndGet()
+                                    }
                                 } catch (t: Throwable) {
                                     Log.e(TAG, "writeSampleData error (isVideo=$isVideo): ${t.message}")
                                 }
