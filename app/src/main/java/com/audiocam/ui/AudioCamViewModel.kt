@@ -226,6 +226,8 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
         if (needsGlPipeline(config)) {
             glPipeline.gyroStabilizationEnabled = config.stabilization == StabilizationMode.ACTION_GYRO_GPU
             glPipeline.horizonLock = config.horizonLock
+            glPipeline.isFrontCamera = config.useFrontCamera
+            glPipeline.sensorOrientation = if (config.useFrontCamera) 270 else 90
             val lutData = try {
                 resolveLutData(config.colorLut)
             } catch (t: Throwable) {
@@ -241,7 +243,10 @@ class AudioCamViewModel(application: Application) : AndroidViewModel(application
                     cameraController.openCamera(
                         previewSurface = glCamSurface,
                         config = config,
-                        onReady = clearTransientError,
+                        onReady = {
+                            glPipeline.sensorOrientation = cameraCapabilities.value.sensorOrientation
+                            clearTransientError()
+                        },
                         onError = { msg -> _recordingState.update { it.copy(errorMessage = msg) } }
                     )
                 },

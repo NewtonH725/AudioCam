@@ -98,6 +98,12 @@ class GlGyroStabilizerPipeline(
     var lutEnabled: Boolean = false
 
     @Volatile
+    var sensorOrientation: Int = 90
+
+    @Volatile
+    var isFrontCamera: Boolean = false
+
+    @Volatile
     private var pendingLutData: Lut3DLoader.Lut3DData? = null
     private var uploadedLutSize: Float = 0f
 
@@ -136,6 +142,8 @@ class GlGyroStabilizerPipeline(
 
     private val texMatrix = FloatArray(16)
     private val stabMatrix = FloatArray(16)
+    private val previewRotMatrix = FloatArray(16)
+    private val previewCombinedMatrix = FloatArray(16)
     private val surfaceSize = IntArray(2)
 
     @Volatile
@@ -334,14 +342,28 @@ class GlGyroStabilizerPipeline(
         }
 
         if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-            drawToSurface(previewEglSurface, presentationTimeNs = null)
+            drawToSurface(previewEglSurface, presentationTimeNs = null, isPreview = true)
         }
         if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-            drawToSurface(encoderEglSurface, presentationTimeNs = st.timestamp)
+            drawToSurface(encoderEglSurface, presentationTimeNs = st.timestamp, isPreview = false)
         }
     }
 
-    private fun drawToSurface(surface: EGLSurface, presentationTimeNs: Long?) {
+    private fun computePreviewOrientationMatrix(out: FloatArray) {
+        Matrix.setIdentityM(out, 0)
+        Matrix.translateM(out, 0, 0.5f, 0.5f, 0f)
+        if (isFrontCamera) {
+            // Mirror orizzontale selfie + allineamento orientamento sensore frontale (270°)
+            Matrix.rotateM(out, 0, sensorOrientation.toFloat(), 0f, 0f, 1f)
+            Matrix.scaleM(out, 0, 1f, -1f, 1f)
+        } else {
+            // Posteriore (90°): ruota la texture landscape 16:9 per riempire il SurfaceView portrait 9:16 senza stiramento
+            Matrix.rotateM(out, 0, sensorOrientation.toFloat(), 0f, 0f, 1f)
+        }
+        Matrix.translateM(out, 0, -0.5f, -0.5f, 0f)
+    }
+
+    private fun drawToSurface(surface: EGLSurface, presentationTimeNs: Long?, isPreview: Boolean) {
         if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_WIDTH, surfaceSize, 0)
         EGL14.eglQuerySurface(eglDisplay, surface, EGL14.EGL_HEIGHT, surfaceSize, 1)
@@ -360,8 +382,16 @@ class GlGyroStabilizerPipeline(
         GLES20.glUniform1f(uLutEnabledLoc, if (applyLut) 1f else 0f)
         GLES20.glUniform1f(uLutSizeLoc, if (uploadedLutSize >= 2f) uploadedLutSize else 33f)
 
+        val activeStabMatrix = if (isPreview) {
+            computePreviewOrientationMatrix(previewRotMatrix)
+            Matrix.multiplyMM(previewCombinedMatrix, 0, stabMatrix, 0, previewRotMatrix, 0)
+            previewCombinedMatrix
+        } else {
+            stabMatrix
+        }
+
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
-        GLES20.glUniformMatrix4fv(uStabMatrixLoc, 1, false, stabMatrix, 0)
+        GLES20.glUniformMatrix4fv(uStabMatrixLoc, 1, false, activeStabMatrix, 0)
 
         vertexBuffer.position(0)
         GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
