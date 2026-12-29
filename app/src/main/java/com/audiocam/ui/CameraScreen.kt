@@ -258,13 +258,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 ) {
                     Text(
                         text = if (cameraConfig.slowMotionHalfSpeed) {
-                            "${cameraConfig.resolution.label} 0.5x"
+                            "${cameraConfig.resolution.label} · SLOW-MO 0.5x"
                         } else {
                             "${cameraConfig.resolution.label} ${effectiveFps}fps"
                         },
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (cameraConfig.slowMotionHalfSpeed) MaterialTheme.colorScheme.primary else Color.White
+                        fontWeight = if (cameraConfig.slowMotionHalfSpeed) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (cameraConfig.slowMotionHalfSpeed) Color(0xFFFFD54F) else Color.White
                     )
                     Text(
                         text = if (isHdr) "HLG10" else "SDR8",
@@ -621,43 +621,40 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     }
 
-                    // Controlli destra: Slow-Mo 0.5x + Orientamento + Switch Camera (senza sfondo Material)
+                    // Controlli destra: Slow-Mo + Orientamento + Switch Camera
                     Row(
                         modifier = Modifier.align(Alignment.CenterEnd),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val slowMoColor = when {
-                            recording.isRecording -> Color.White.copy(alpha = 0.35f)
-                            cameraConfig.slowMotionHalfSpeed -> MaterialTheme.colorScheme.primary
-                            else -> Color.White.copy(alpha = 0.88f)
+                        val slowMoActive = cameraConfig.slowMotionHalfSpeed
+                        val slowMoBg by animateColorAsState(
+                            targetValue = if (slowMoActive) Color(0xFFFFD54F) else Color.Transparent,
+                            animationSpec = effectsSpring,
+                            label = "slowMoBg"
+                        )
+                        val slowMoFg = when {
+                            recording.isRecording && !slowMoActive -> Color.White.copy(alpha = 0.30f)
+                            slowMoActive -> Color.Black
+                            else -> Color.White.copy(alpha = 0.72f)
                         }
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(slowMoBg)
                                 .clickable(enabled = !recording.isRecording && !recording.isFinalizing) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.toggleSlowMotionHalfSpeed()
                                 }
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Rounded.SlowMotionVideo,
-                                contentDescription = "Slow Motion 0.5x",
-                                modifier = Modifier.size(18.dp),
-                                tint = slowMoColor
+                            Text(
+                                text = "Slow-Mo",
+                                fontSize = 10.5.sp,
+                                fontWeight = if (slowMoActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = slowMoFg
                             )
-                            if (cameraConfig.slowMotionHalfSpeed) {
-                                Text(
-                                    text = "0.5x",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = slowMoColor
-                                )
-                            }
                         }
 
                         val orientColor = when {
@@ -673,14 +670,14 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.cycleOrientationLock()
                                 }
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.ScreenRotation,
                                 contentDescription = "Orientamento Video",
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 tint = orientColor
                             )
                             Text(
@@ -689,7 +686,7 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                                     OrientationLock.PORTRAIT -> "9:16"
                                     OrientationLock.LANDSCAPE -> "16:9"
                                 },
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = orientColor
                             )
@@ -698,13 +695,13 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         IconButton(
                             onClick = { if (!recording.isRecording) viewModel.toggleCameraFacing() },
                             enabled = !recording.isRecording,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Cameraswitch,
                                 contentDescription = "Cambia Camera",
                                 tint = if (recording.isRecording) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.90f),
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
