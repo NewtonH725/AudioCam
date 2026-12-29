@@ -501,18 +501,19 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                 }
             }
 
-            // Barra inferiore pulita sullo spazio nero (senza riquadro contenitore, otturatore centrato)
-            Box(
+            // Barra inferiore pulita sullo spazio nero: due metà weight(1f) con SpaceEvenly + otturatore perfettamente centrato
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                    // Controlli sinistra: Anteprima ultima clip + Mixer + WB
-                    Row(
-                        modifier = Modifier.align(Alignment.CenterStart),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                // Metà sinistra: Anteprima ultima clip + Mixer + WB distribuiti uniformemente
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                         // Anteprima primo frame ultima clip (apre la Galleria / player video)
                         Box(
                             modifier = Modifier
@@ -603,7 +604,6 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                     )
                     Box(
                         modifier = Modifier
-                            .align(Alignment.Center)
                             .size((60 * scaleHint).dp)
                             .clip(CircleShape)
                             .border(3.dp, Color.White, CircleShape)
@@ -621,10 +621,10 @@ fun CameraScreen(viewModel: AudioCamViewModel) {
                         )
                     }
 
-                    // Controlli destra: Slow-Mo + Orientamento + Switch Camera
+                    // Metà destra: Slow-Mo + Orientamento + Switch Camera distribuiti uniformemente
                     Row(
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val slowMoActive = cameraConfig.slowMotionHalfSpeed
